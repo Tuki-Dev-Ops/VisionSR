@@ -10,24 +10,13 @@ build/
 .mypy_cache/
 .ruff_cache/
 
-# Model weights — fetched via scripts/download_weights.py
-ai/checkpoints/**
-!ai/checkpoints/.gitkeep
-!ai/checkpoints/registry.lock.json
+# Model weights: only the footage build uses one, and it is downloaded
+ai/checkpoints/
 *.pth
 *.onnx
-*.engine
-*.safetensors
 
-# Datasets
-ai/datasets/**
-!ai/datasets/.gitkeep
-
-# Test images. Not vendored, for the same reason the weights are not: they are
-# third-party photographs carrying their own terms. scripts/download_assets.py fetches
-# them, and the tests that need them skip cleanly when they are absent.
-tests/assets/**
-!tests/assets/.gitkeep
+# Photographs left from the image tool, never committed
+tests/assets/
 
 # Frozen backend + installer output
 dist/

@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist } from "next/font/google";
 import { Providers } from "./providers";
 import { THEME_INIT_SCRIPT } from "@/hooks/useTheme";
 import "./globals.css";
@@ -10,15 +10,9 @@ const geistSans = Geist({
   display: "swap",
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-  display: "swap",
-});
-
 export const metadata: Metadata = {
   title: "VisionSR",
-  description: "AI image super-resolution workspace.",
+  description: "Real Korean drives replayed in 3D, with the planning and perception of a self-driving car.",
 };
 
 export const viewport: Viewport = {
@@ -37,7 +31,7 @@ export default function RootLayout({
         {/* Applies the stored theme before first paint — no flash. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className={`${geistSans.variable} ${geistMono.variable}`}>
+      <body className={geistSans.variable}>
         <Providers>{children}</Providers>
       </body>
     </html>

@@ -1,6 +1,6 @@
 {
   "name": "visionsr-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "VisionSR desktop shell",
   "main": "dist/main.js",
   "private": true,
@@ -9,10 +9,8 @@
     "build:frontend": "npm --prefix ../frontend run build",
     "start": "npm run build:frontend && npm run build && electron .",
     "e2e": "node e2e-desktop.mjs",
-    "e2e:hotfolder": "node e2e-hotfolder.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dist": "bash ../scripts/build_installer.sh",
-    "e2e:packaged": "node e2e-packaged.mjs"
+    "dist": "bash ../scripts/build_installer.sh"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
@@ -20,8 +18,5 @@
     "electron-builder": "^25.1.8",
     "playwright": "^1.61.1",
     "typescript": "^5.7.2"
-  },
-  "dependencies": {
-    "chokidar": "^4.0.3"
   }
 }

@@ -9,12 +9,10 @@
  *    to the renderer, which is why the frontend resolves its API base URL at runtime.
  *
  * 2. **Readiness.** The process existing is not the same as the server accepting
- *    connections: uvicorn has to import torch, probe CUDA, and load the model
- *    registry first, which takes seconds. Showing the window before that produces a
+ *    connections: uvicorn has to import the app first, which takes a moment. Showing the window before that produces a
  *    UI that looks broken. So we poll /health and only then reveal.
  *
- * 3. **Death.** An orphaned uvicorn holding a GPU is the worst failure mode here —
- *    invisible, and it makes the *next* launch fail for reasons that look unrelated.
+ * 3. **Death.** An orphaned uvicorn is the worst failure mode here: nobody can see it.
  *    On Windows a plain SIGTERM does not reliably reach the process tree, so the
  *    kill goes through `taskkill /T`.
  */
@@ -115,13 +113,6 @@ export async function startSidecar(repoRoot: string): Promise<Sidecar> {
     PYTHONIOENCODING: "utf-8",
   };
 
-  if (app.isPackaged) {
-    // The frozen backend cannot find its own weights: it resolves paths relative to the
-    // PyInstaller bundle, which is a temp directory, and defaults its writable data to
-    // LOCALAPPDATA. The installer puts the models beside the app instead, so tell it.
-    env.VISIONSR_CHECKPOINT_DIR = path.join(process.resourcesPath, "checkpoints");
-  }
-
   const child: ChildProcess = spawn(
     command,
     [...args, "--host", "127.0.0.1", "--port", String(port)],
@@ -161,8 +152,7 @@ export async function startSidecar(repoRoot: string): Promise<Sidecar> {
     if (exited || child.pid === undefined) return;
 
     if (process.platform === "win32") {
-      // /T kills the tree. uvicorn's reloader and torch's worker threads are children,
-      // and a bare kill leaves them holding the GPU.
+      // /T kills the whole tree; a bare kill can leave children running.
       spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
     } else {
       child.kill("SIGTERM");

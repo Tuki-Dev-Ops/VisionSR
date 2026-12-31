@@ -8,8 +8,7 @@
  *   - does the renderer *find* that port, given the URL is injected at runtime?
  *   - does the preload bridge exist, with only what it should expose?
  *   - and, the one that matters most: **does the engine die when the app does?**
- *     An orphaned uvicorn holding the GPU is invisible, and it makes the next launch
- *     fail for reasons that look nothing like the cause.
+ *     An orphaned uvicorn is invisible.
  *
  *   node e2e-desktop.mjs
  */
@@ -21,7 +20,6 @@ import fs from "node:fs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const SHOTS = path.join(ROOT, "outputs", "e2e-desktop");
-const SAMPLE = path.join(ROOT, "outputs", "portrait_input.png");
 
 fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -79,43 +77,14 @@ try {
     leakedProcess: typeof window.process !== "undefined",
   }));
 
-  check(
-    "bridge exposes the desktop API",
-    ["openImages", "saveImage", "chooseWatchFolder", "stopWatching", "onWatchEvent"].every((k) =>
-      surface.keys.includes(k),
-    ),
-    surface.keys.join(", "),
-  );
+  check("bridge exposes only the sidecar URL", surface.keys.join() === "apiUrl", surface.keys.join());
   check("node is not leaked into the renderer", !surface.leakedRequire && !surface.leakedProcess);
 
-  // The page must have found the engine through the injected URL — the GPU name only
-  // renders if /health came back.
-  await page.waitForTimeout(2500);
-  const header = await page.locator("body").innerText();
-  check("the UI reached the engine", /nvidia|cuda|cpu|rtx/i.test(header));
-
+  // The drive selector only fills in once the API has answered.
+  await page.locator("canvas").first().waitFor({ timeout: 60_000 });
+  check("the UI draws the drive", true);
   await page.screenshot({ path: path.join(SHOTS, "1-launched.png") });
 
-  // Run a real job through the desktop app.
-  await page.locator('input[type="file"]').first().setInputFiles(SAMPLE);
-  await page.waitForTimeout(2500);
-
-  await page.getByRole("button", { name: /enhance|upscale|run/i }).first().click();
-
-  const done = await page
-    .getByText(/download/i)
-    .first()
-    .waitFor({ timeout: 120_000 })
-    .then(() => true)
-    .catch(() => false);
-
-  check("a real job runs end to end inside the desktop app", done);
-
-  await page.waitForTimeout(1500);
-  await page.screenshot({ path: path.join(SHOTS, "2-result.png") });
-
-  const body = await page.locator("body").innerText();
-  check("result reports the engine that ran it", /Real-ESRGAN/i.test(body));
   check("no uncaught renderer errors", errors.length === 0, errors.slice(0, 2).join(" | "));
 } catch (error) {
   check("desktop run", false, error.message);
@@ -131,7 +100,7 @@ if (apiUrl !== "") {
   check(
     "the Python engine is killed when the app closes",
     !orphaned,
-    orphaned ? `${apiUrl} is still answering — the GPU is held by an orphan` : "",
+    orphaned ? `${apiUrl} is still answering` : "",
   );
 }
 

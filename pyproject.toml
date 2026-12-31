@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "visionsr"
-version = "0.1.0"
-description = "Enterprise AI super resolution, restoration and enhancement engine"
+version = "0.2.0"
+description = "Real Korean drives replayed in 3D, with SLAM, collision risk and live road data"
 # The English file, not README.md. This becomes the package's long description on
 # PyPI, whose audience is not the same as the repository's — the repository leads in
 # Korean by choice, the package index should stay readable to everyone installing it.
@@ -15,47 +15,25 @@ license = { text = "Apache-2.0" }
 
 dependencies = [
     "numpy>=1.26",
-    # Floor is a security boundary, not a compatibility one: this package decodes
-    # whatever image a user hands the API, so a Pillow decoder CVE is directly
-    # reachable from untrusted input. 12.3.0 closes 20 advisories present in 12.2.0.
-    "pillow>=12.3",
     "opencv-python-headless>=4.10",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
-    "typer>=0.12",
-    "rich>=13.7",
     "httpx>=0.27",
-    "tqdm>=4.66",
-    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
 api = [
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
-    "python-multipart>=0.0.9",
-    "aiofiles>=23.2",
 ]
-onnx = [
-    "onnx>=1.16",
-    "onnxruntime>=1.18",
-    # The fp16 conversion in exporters/onnx_exporter.py imports this directly. Without
-    # it every torch model fails to export, and the packaged app -- which ships no
-    # PyTorch and so cannot make a graph itself -- has nothing to run.
-    "onnxconverter-common>=1.14",
-]
-directml = ["onnxruntime-directml>=1.18"]
-openvino = ["openvino>=2024.2"]
-metrics = ["lpips>=0.1.4", "scikit-image>=0.24"]
+# Only for scripts/build_footage.py and build_textures.py; the app ships their output.
+build = ["onnxruntime>=1.18"]
 dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
     "ruff>=0.5",
     "mypy>=1.10",
 ]
-
-[project.scripts]
-visionsr = "visionsr.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["ai/visionsr"]
@@ -81,4 +59,6 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# `backend` is an application, not part of the installed package.
+pythonpath = ["."]
 asyncio_mode = "auto"

@@ -1,8 +1,8 @@
 "use client";
 
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { getHealth, getModels } from "@/lib/api";
-import type { HealthResponse, ModelInfo } from "@/lib/types";
+import { getHealth } from "@/lib/api";
+import type { HealthResponse } from "@/lib/types";
 
 /** Polls /health so the UI can tell the user the backend is down, not "loading". */
 export function useHealth(): UseQueryResult<HealthResponse, Error> {
@@ -13,14 +13,5 @@ export function useHealth(): UseQueryResult<HealthResponse, Error> {
     refetchOnWindowFocus: true,
     retry: 1,
     staleTime: 5_000,
-  });
-}
-
-export function useModels(): UseQueryResult<ModelInfo[], Error> {
-  return useQuery({
-    queryKey: ["models"],
-    queryFn: async ({ signal }) => (await getModels(signal)).models,
-    staleTime: 60_000,
-    retry: 1,
   });
 }

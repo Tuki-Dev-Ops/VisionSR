@@ -47,9 +47,4 @@ export function Tooltip({
   );
 }
 
-export {
-  TooltipContent,
-  TooltipProvider,
-  TooltipRoot,
-  TooltipTrigger,
-};
+export { TooltipProvider };

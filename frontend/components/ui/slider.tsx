@@ -20,7 +20,7 @@ export const Slider = React.forwardRef<
   <SliderPrimitive.Root
     ref={ref}
     className={cn(
-      "relative flex w-full touch-none items-center select-none",
+      "relative flex h-6 w-full touch-none items-center select-none pointer-coarse:h-10",
       "data-[disabled]:opacity-40",
       className,
     )}
@@ -33,7 +33,7 @@ export const Slider = React.forwardRef<
       aria-label={ariaLabel}
       className={cn(
         "block size-3.5 rounded-full border-2 border-accent bg-panel-raised shadow",
-        "transition-transform hover:scale-110 focus-visible:scale-110",
+        "pointer-coarse:size-5",
         "disabled:pointer-events-none",
       )}
     />

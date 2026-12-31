@@ -47,18 +47,15 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install -e ".[api,onnx,metrics,dev]"
+          python -m pip install -e ".[api,build,dev]"
           python -m pip install pip-audit
 
       # Audits the resolved environment, not just the pins in pyproject: most real
       # advisories land on a transitive dependency nobody wrote down.
       #
       # Deliberately not --strict. That flag fails the run when a package cannot be
-      # looked up on PyPI, and three always can't be: the editable install of this
-      # project, and torch/torchvision when they come from the PyTorch CUDA index
-      # with a `+cu118` local version. pip-audit still exits non-zero on an actual
-      # advisory, which is the thing this job is for; the skipped packages are
-      # printed in the report.
+      # looked up on PyPI, and the editable install of this project never can be. pip-audit
+      # still exits non-zero on an actual advisory, which is the thing this job is for.
       - name: Audit
         run: pip-audit --desc --format=columns
 

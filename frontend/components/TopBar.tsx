@@ -1,122 +1,51 @@
 "use client";
 
-import { Cpu, FolderOpen, Moon, Sun, Trash2 } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
+import { Services } from "@/components/driving/Services";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
-import { useFilePicker } from "@/components/Dropzone";
 import { useHealth } from "@/hooks/useBackend";
-import { useTheme } from "@/hooks/useTheme";
-import { formatBytes } from "@/lib/utils";
-import { selectIsRunning, useAppStore } from "@/store/appStore";
+import type { Theme } from "@/hooks/useTheme";
+import { useDrivingStore } from "@/store/drivingStore";
 
 function BackendStatus() {
-  const { data, isError, isLoading, refetch, isFetching } = useHealth();
+  const { data, isPending, refetch, isFetching } = useHealth();
 
-  if (isLoading) {
+  if (data) {
     return (
-      <span className="flex items-center gap-1.5 text-[11px] text-fg-subtle">
-        <span className="size-1.5 rounded-full bg-fg-subtle" />
-        Connecting
-      </span>
+      <Tooltip label={`Version ${data.version}, running on ${data.device}`} side="bottom">
+        <button type="button" className="flex h-7 items-center gap-1.5 rounded-sm text-xs text-fg-muted pointer-coarse:h-10">
+          <span className="size-1.5 rounded-full bg-success" />
+          Backend connected
+        </button>
+      </Tooltip>
     );
   }
-
-  if (isError || !data) {
-    return (
-      <button
-        type="button"
-        onClick={() => void refetch()}
-        className="flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-danger transition-colors hover:bg-danger-soft"
-      >
-        <span className="size-1.5 rounded-full bg-danger" />
-        {isFetching ? "Reconnecting" : "Backend offline"}
-      </button>
-    );
-  }
-
+  if (isPending) return <span className="text-xs text-fg-muted">Connecting to the backend</span>;
   return (
-    <Tooltip
-      label={
-        <span className="block space-y-0.5">
-          <span className="block">VisionSR {data.version}</span>
-          <span className="block">Device: {data.device}</span>
-          <span className="block">Backends: {data.backends.join(", ") || "—"}</span>
-          <span className="block">
-            Loaded: {data.models_loaded.length > 0 ? data.models_loaded.join(", ") : "none"}
-          </span>
-        </span>
-      }
-    >
-      <span className="flex cursor-help items-center gap-1.5 text-[11px] text-fg-muted">
-        <span className="size-1.5 rounded-full bg-success" />
-        <Cpu className="size-3" />
-        <span className="font-medium text-fg">{data.device}</span>
-      </span>
-    </Tooltip>
+    <Button variant="ghost" className="text-danger" onClick={() => void refetch()}>
+      <span className="size-1.5 rounded-full bg-danger" />
+      {isFetching ? "Reconnecting" : "Backend offline, retry"}
+    </Button>
   );
 }
 
-export function TopBar() {
-  const source = useAppStore((s) => s.source);
-  const clearSource = useAppStore((s) => s.clearSource);
-  const analysis = useAppStore((s) => s.analysis);
-  const running = useAppStore(selectIsRunning);
-  const { theme, toggle } = useTheme();
-  const { open, input } = useFilePicker();
+function FrameRate() {
+  const fps = useDrivingStore((s) => Math.round(s.fps));
+  if (fps === 0) return null;
+  return <span className="tabular hidden text-xs text-fg-muted sm:inline">{fps} fps</span>;
+}
 
+export function TopBar({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => void }) {
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-border bg-panel px-3">
-      {input}
-
-      <div className="flex items-center gap-2.5">
-        <span className="text-[13px] font-semibold tracking-tight text-fg">
-          Vision<span className="text-accent">SR</span>
-        </span>
-        <span className="h-3.5 w-px bg-border" />
-        <BackendStatus />
-      </div>
-
-      <div className="flex min-w-0 flex-1 items-center justify-center gap-2 text-[11px] text-fg-subtle">
-        {source && (
-          <>
-            <span className="max-w-[280px] truncate text-fg-muted" title={source.name}>
-              {source.name}
-            </span>
-            <span className="tabular">{formatBytes(source.size)}</span>
-            {analysis && (
-              <span className="tabular">
-                {analysis.width} x {analysis.height}
-              </span>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="flex items-center gap-1">
-        <Button variant="secondary" size="sm" onClick={open} disabled={running}>
-          <FolderOpen />
-          Open
-        </Button>
-        {source && (
-          <Tooltip label="Clear the workspace">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={clearSource}
-              disabled={running}
-              aria-label="Clear image"
-            >
-              <Trash2 />
-            </Button>
-          </Tooltip>
-        )}
-        <Tooltip label={theme === "dark" ? "Switch to light" : "Switch to dark"}>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggle}
-            aria-label="Toggle theme"
-          >
+    <header className="sticky top-0 z-30 flex h-11 shrink-0 items-center gap-4 border-b border-border bg-panel pr-2 pl-4 pointer-coarse:h-13">
+      <h1 className="text-[15px] font-semibold tracking-tight">VisionSR</h1>
+      <BackendStatus />
+      <FrameRate />
+      <div className="ml-auto flex items-center gap-1">
+        <Services />
+        <Tooltip label={theme === "dark" ? "Switch to day" : "Switch to night"} side="bottom">
+          <Button variant="ghost" size="icon" onClick={onToggleTheme} aria-label="Toggle theme">
             {theme === "dark" ? <Sun /> : <Moon />}
           </Button>
         </Tooltip>

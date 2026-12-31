@@ -17,12 +17,6 @@ updates:
     groups:
       python-minor-and-patch:
         update-types: [minor, patch]
-    ignore:
-      # torch is installed from the PyTorch index against a specific CUDA build, not
-      # from PyPI (see the README install section). A Dependabot bump here would
-      # propose a wheel the project does not use.
-      - dependency-name: torch
-      - dependency-name: torchvision
 
   - package-ecosystem: npm
     directory: /frontend

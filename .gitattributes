@@ -12,8 +12,10 @@
 *.jpeg binary
 *.webp binary
 *.ico binary
-*.onnx binary
-*.pth binary
+*.glb binary
+*.gz binary
+*.hdr binary
+*.webm binary
 
 # Generated. Collapse in diffs and mark as not-authored for language statistics.
 package-lock.json linguist-generated=true -diff

@@ -1,12 +1,10 @@
 /**
- * End-to-end smoke test: drive the real UI against the real backend.
+ * End-to-end smoke test: the real UI against the real backend.
  *
- * Not a unit test and not a replacement for one. This exists because the frontend's
- * whole job is visual, and "it compiles" says nothing about whether a user can drop
- * an image in and get an upscaled one out. It uploads a genuinely degraded photo,
- * waits for the job to finish through the real SSE stream, and screenshots each step.
+ * It checks what a type checker cannot: that the drive plays, the wheel answers the
+ * keyboard, every switch flips and nothing throws on the way.
  *
- *   node e2e-smoke.mjs
+ *   APP_URL=http://127.0.0.1:3100 node e2e-smoke.mjs
  */
 import { launchBrowser } from "./e2e-browser.mjs";
 import { fileURLToPath } from "node:url";
@@ -15,20 +13,20 @@ import fs from "node:fs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SHOTS = path.join(ROOT, "outputs", "e2e");
-const SAMPLE = path.join(ROOT, "outputs", "portrait_input.png");
-
 const APP = process.env.APP_URL ?? "http://127.0.0.1:3000";
+const LOAD_MS = 60_000;
 
 fs.mkdirSync(SHOTS, { recursive: true });
 
 const failures = [];
 const check = (name, ok, detail = "") => {
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` — ${detail}` : ""}`);
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `: ${detail}` : ""}`);
   if (!ok) failures.push(name);
 };
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+const shot = (name) => page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 
 // Any uncaught client-side error is a failure, even if the UI still looks fine.
 const consoleErrors = [];
@@ -37,97 +35,101 @@ page.on("console", (m) => {
   if (m.type() === "error") consoleErrors.push(m.text());
 });
 
+/** Whether `read` returns something else than `before` within the time. */
+const changes = async (read, before, timeout = 20_000) => {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if ((await read()) !== before) return true;
+    await page.waitForTimeout(100);
+  }
+  return false;
+};
+
 try {
-  await page.goto(APP, { waitUntil: "networkidle" });
-  await page.screenshot({ path: path.join(SHOTS, "1-empty.png") });
+  await page.goto(APP, { timeout: LOAD_MS });
+  const speed = page.getByTestId("speed");
+  await speed.waitFor({ timeout: LOAD_MS });
+  await shot("1-loaded");
   check("app loads", true);
 
-  // The app must have reached the backend — if it did not, everything below is moot.
-  const sawBackend = await page
-    .getByText(/cuda|rtx|nvidia|cpu/i)
-    .first()
-    .isVisible()
-    .catch(() => false);
-  check("backend reachable from the browser", sawBackend);
+  const connected = page.getByRole("button", { name: "Backend connected" });
+  await connected.waitFor({ timeout: 10_000 }).catch(() => {});
+  check("backend reachable from the browser", await connected.isVisible());
 
-  // Upload through the real file input rather than synthesising a drop event: this
-  // exercises the same code path a user's drag-and-drop lands in.
-  const input = page.locator('input[type="file"]').first();
-  await input.setInputFiles(SAMPLE);
+  const readSpeed = () => speed.textContent();
+  check("speed changes while the drive plays", await changes(readSpeed, await readSpeed()));
 
-  await page.waitForTimeout(2500); // let /analyze return
-  await page.screenshot({ path: path.join(SHOTS, "2-analyzed.png"), fullPage: true });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollHeight - window.innerHeight,
+  );
+  check("the page fits the screen", overflow <= 0, `${overflow} px over`);
 
-  const analysed = await page
-    .getByText(/portrait/i)
-    .first()
-    .isVisible()
-    .catch(() => false);
-  check("analysis panel shows the detected content type", analysed);
+  const switches = page.getByRole("switch");
+  const count = await switches.count();
+  check("the console has switches", count > 0, `${count}`);
+  for (let i = 0; i < count; i++) {
+    const item = switches.nth(i);
+    const before = await item.getAttribute("aria-checked");
+    await item.click();
+    const flipped = await changes(() => item.getAttribute("aria-checked"), before, 5_000);
+    check(`switch "${await item.innerText()}" toggles`, flipped);
+    await item.click();
+  }
 
-  // Run the job.
-  const run = page
-    .getByRole("button", { name: /enhance|upscale|run|start/i })
-    .first();
-  check("run button present", await run.isVisible().catch(() => false));
-  await run.click();
+  const wheel = page.getByRole("slider", { name: "Steering wheel" });
+  const readWheel = async () => Number(await wheel.getAttribute("aria-valuenow"));
+  // A switch has focus from the loop above, and switches leave the arrow keys alone.
+  await page.keyboard.down("ArrowLeft");
+  await page.waitForTimeout(500);
+  const left = await readWheel();
+  await page.keyboard.up("ArrowLeft");
+  check("the left arrow steers left", left < 0, `${left}`);
+  const centred = await page
+    .waitForFunction((el) => el.getAttribute("aria-valuenow") === "0", await wheel.elementHandle(), { timeout: 5_000 })
+    .then(() => true, () => false);
+  check("the wheel returns to centre", centred);
 
-  await page.waitForTimeout(1500);
-  await page.screenshot({ path: path.join(SHOTS, "3-running.png"), fullPage: true });
+  const position = page.getByRole("slider", { name: "Position in the drive" });
+  await position.focus();
+  await page.keyboard.down("ArrowRight");
+  await page.waitForTimeout(300);
+  check("arrows on the playback slider do not steer", (await readWheel()) === 0);
+  await page.keyboard.up("ArrowRight");
 
-  // Wait for the result. The job is real inference on a 4GB laptop GPU, so allow for it.
-  const done = await page
-    .getByText(/download|before|after|✓|done/i)
-    .first()
-    .waitFor({ timeout: 120_000 })
-    .then(() => true)
-    .catch(() => false);
-  check("job completes and the result appears", done);
+  await page.getByRole("button", { name: "Take over" }).click();
+  await page.keyboard.down("w");
+  const go = page.getByRole("button", { name: "Go", exact: true });
+  check("W presses the pedal in manual mode", (await go.getAttribute("aria-pressed")) === "true");
+  await page.keyboard.up("w");
+  await shot("2-manual");
+  await page.getByRole("button", { name: "Back to replay" }).click();
 
-  await page.waitForTimeout(2000);
-  await page.screenshot({ path: path.join(SHOTS, "4-result.png"), fullPage: true });
+  for (const group of ["View", "Weather", "Drive"]) {
+    const options = page.getByRole("radiogroup", { name: group, exact: true }).getByRole("radio");
+    for (let i = 0; i < (await options.count()); i++) {
+      const option = options.nth(i);
+      await option.click();
+      if (group === "Drive") await speed.waitFor({ timeout: LOAD_MS });
+      check(`${group} "${await option.innerText()}"`, (await option.getAttribute("aria-checked")) === "true");
+      if (group !== "Weather") {
+        await page.waitForTimeout(1500);
+        await shot(`3-${group}-${i}`.toLowerCase());
+      }
+    }
+  }
 
-  // The result panel must report what actually ran. This is what distinguishes a real
-  // pipeline from a component that renders a placeholder: a fabricated panel cannot
-  // know that this particular run used two chained models on CUDA in three tiles.
-  //
-  // Read the rendered text rather than hunting for roles — the panel is a definition
-  // list, not a table, and a role-based query here tests Playwright's guess at the
-  // markup more than it tests the app.
-  const body = await page.locator("body").innerText();
-
-  check("result panel reports the backend used", /backend[\s\S]{0,40}(cuda|cpu)/i.test(body));
-  check("result panel reports the models used", /Real-ESRGAN/i.test(body));
-  check("result panel reports the tile count", /tiles/i.test(body));
-  check("download offered", /download/i.test(body));
-
-  // The comparison slider is the feature the product is judged on. Drag its handle
-  // and confirm the divider actually moves.
-  const stage = page.locator("main, [class*='workspace'], [class*='Workspace']").first();
-  const box = await stage.boundingBox();
-
-  const before = await page.screenshot({ clip: box });
-  await page.mouse.move(box.x + box.width * 0.42, box.y + box.height * 0.5);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * 0.5, { steps: 15 });
-  await page.mouse.up();
-  await page.waitForTimeout(400);
-  const after = await page.screenshot({ clip: box });
-
-  // Pixels changed => the divider moved. Comparing bytes is crude but it is the one
-  // thing that cannot be faked by a component that renders but does nothing.
-  check("dragging the divider changes what is shown", !before.equals(after));
-  await page.screenshot({ path: path.join(SHOTS, "5-slider-dragged.png"), fullPage: true });
+  await page.getByRole("button", { name: "Services" }).click();
+  check("the services list opens", await page.getByRole("dialog", { name: "Services" }).isVisible());
 
   check("no uncaught client errors", consoleErrors.length === 0, consoleErrors.slice(0, 2).join(" | "));
 } catch (error) {
   check("smoke run", false, error.message);
-  await page.screenshot({ path: path.join(SHOTS, "error.png") }).catch(() => {});
+  await shot("error").catch(() => {});
 } finally {
   await browser.close();
 }
 
-console.log(`\nscreenshots -> ${SHOTS}`);
+console.log(`\nscreenshots: ${SHOTS}`);
 if (failures.length) {
   console.log(`\n${failures.length} check(s) failed: ${failures.join(", ")}`);
   process.exit(1);
