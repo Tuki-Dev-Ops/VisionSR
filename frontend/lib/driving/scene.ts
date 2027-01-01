@@ -6,6 +6,9 @@
  * calls `update` with the state of the world and `render` with a camera.
  */
 import * as THREE from "three";
+import { apiUrl } from "@/lib/api";
+import { City } from "./city.ts";
+import { Barriers } from "./barriers.ts";
 import type { SlamMap } from "./api.ts";
 import { AmbientOcclusion, ContactShadows } from "./effects/occlusion.ts";
 import { MotionBlur } from "./effects/motionBlur.ts";
@@ -15,7 +18,8 @@ import { SnowCover, Snowfall } from "./effects/snow.ts";
 import { TyreTracks } from "./effects/tracks.ts";
 import { LightBeams } from "./effects/volumetric.ts";
 import type { Lidar } from "./lidar.ts";
-import { loadMaterials, type SceneMaterials } from "./materials.ts";
+import { FrontVision } from "./frontVision.ts";
+import { loadMaterials, setCityClip, type SceneMaterials } from "./materials.ts";
 import {
   Instances,
   loadCity,
@@ -26,6 +30,7 @@ import {
 } from "./models.ts";
 import { COLORS, Overlays, type OverlayState } from "./overlays.ts";
 import { parkedCars, parkingBays, type ParkedCar } from "./parking.ts";
+import { WallIndex } from "./planner.ts";
 import { buildRoads, KERB, RoadIndex, roadLines, streetscape, type Placement } from "./roads.ts";
 import {
   EGO_MODEL,
@@ -37,7 +42,6 @@ import {
   type SignalState,
 } from "./world.ts";
 
-/** Seen by every camera and by the mirror in the wet road. */
 /** The driving system's drawings: main and aerial views only. */
 const OVERLAY = 1;
 /** Rain, snow and shafts of light: main view only, where the motion blur expects them. */
@@ -48,6 +52,9 @@ const LIDAR = 3;
 const EGO_COLOR = "#e4e7ea";
 /** Props further than this from the car are left out. */
 const PROP_VIEW = 230;
+/** People and landmarks use the same explicit world-space budget as the city clip. */
+const LANDMARK_VIEW = 350;
+const PEOPLE_VIEW = 230;
 const LAMP_VIEW = 130;
 const LENSES: readonly { state: SignalState | null; y: number; color: number }[] = [
   { state: "red", y: 5.875, color: 0xff3b30 },
@@ -73,22 +80,29 @@ export interface SceneState {
   mapping: boolean;
   show: Record<
     | "lidar" | "lanes" | "signals" | "traffic" | "people" | "buildings" | "street" | "lights"
-    | "reflections" | "occlusion" | "motionBlur",
+    | "reflections" | "occlusion" | "motionBlur" | "satellite",
     boolean
   >;
   dt: number;
 }
 
 export class DrivingScene {
+  readonly vision = new FrontVision();
   readonly path: Track;
   readonly parked: ParkedCar[];
+  readonly barriers: { pose: Placement; length: number; width: number }[];
+  readonly walls: WallIndex;
   /** Draws only the point cloud and recognised objects, for the LiDAR panel. */
   readonly lidarCamera = new THREE.PerspectiveCamera(50, 2, 1, 400);
 
   private readonly scene = new THREE.Scene();
   private readonly world = new THREE.Group();
+  private readonly imagery = new Map<number, THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>>();
+  private readonly tileLoader = new THREE.TextureLoader();
+  private disposed = false;
   private readonly paint = new THREE.Group();
-  private readonly city = new THREE.Group();
+  private readonly city: City;
+  private readonly mappedBarriers: Barriers;
   private readonly ego = new THREE.Object3D();
   private readonly instances: Instances;
   private readonly overlays = new Overlays();
@@ -107,6 +121,8 @@ export class DrivingScene {
   private readonly fill = new THREE.HemisphereLight(0xffffff, 0x2a2d33, 0);
   private readonly fog = new THREE.FogExp2(0x0d1119, 0);
   private readonly lenses: THREE.InstancedMesh;
+  private readonly signals: Placement[];
+  private readonly lensMatrices: Float32Array;
   private readonly flat: THREE.MeshStandardMaterial[];
   private readonly props: Placement[];
   private readonly shade = new THREE.Color();
@@ -121,12 +137,16 @@ export class DrivingScene {
   private blurred = true;
   private mirrored = true;
 
-  static async load(renderer: THREE.WebGLRenderer, drive: Drive, lidar: Lidar) {
+  static async load(renderer: THREE.WebGLRenderer, drive: Drive, lidar: Lidar, cancelled = () => false) {
     const [models, materials, city] = await Promise.all([
       loadModels(),
       loadMaterials(renderer),
-      drive.buildings.length > 0 ? loadCity(drive.id) : null,
+      loadCity(drive.id, drive.survey),
     ]);
+    if (cancelled()) {
+      materials.dispose();
+      return null;
+    }
     return new DrivingScene(renderer, drive, lidar, models, materials, city);
   }
 
@@ -136,7 +156,7 @@ export class DrivingScene {
     private readonly lidar: Lidar,
     models: ModelLibrary,
     private readonly materials: SceneMaterials,
-    city: Awaited<ReturnType<typeof loadCity>> | null,
+    city: Awaited<ReturnType<typeof loadCity>>,
   ) {
     this.path = new Track(drive.path);
     this.parked = parkedCars(drive);
@@ -146,7 +166,21 @@ export class DrivingScene {
 
     const lines = roadLines(drive);
     const index = new RoadIndex(lines);
-    this.props = streetscape(drive, lines, index);
+    this.props = streetscape(drive, index);
+    this.mappedBarriers = new Barriers(drive.barriers);
+    this.world.add(this.mappedBarriers);
+    this.snow.apply(this.mappedBarriers.surface, "object");
+    const footprints = city.length ? city.filter(b => (b.low ?? 0) < SIZES[EGO_MODEL][2])
+      .flatMap(b => [b.ring, ...(b.holes ?? [])].map(ring => ({ ring, h: b.h, d: 0 })))
+      : drive.buildings;
+    this.walls = new WallIndex(footprints, this.mappedBarriers.segments);
+    this.barriers = this.props.map((pose) => {
+      const [length, width] = models.get(pose.model)!.meta.size;
+      // Only the trunk or supporting pole reaches the height of a car.
+      if (pose.model === "street-tree") return { pose, length: 0.36, width: 0.36 };
+      if (/signal|lamp|camera|sign/.test(pose.model)) return { pose, length: 0.24, width: 0.24 };
+      return { pose, length, width };
+    });
     const roads = buildRoads(drive, lines, index);
     const marking = (color: number) => new THREE.MeshStandardMaterial({ color, roughness: 0.65 });
     const [white, yellow] = [marking(0xdfe2e6), marking(0xe0a21c)];
@@ -161,6 +195,7 @@ export class DrivingScene {
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 4000, uv.getY(i) * 4000);
     const ground = new THREE.Mesh(earth, materials.ground);
     ground.position.z = -0.06;
+    this.city = new City(city, materials);
     this.world.add(
       ground,
       new THREE.Mesh(roads.road, materials.road),
@@ -171,11 +206,10 @@ export class DrivingScene {
       this.instances.group,
       this.contact.mesh,
     );
-    for (const [part, geometry] of city ?? []) {
-      this.city.add(new THREE.Mesh(geometry, materials[part]));
-    }
 
+    this.signals = this.props.filter((prop) => prop.model === "traffic-signal");
     this.lenses = this.buildLenses();
+    this.lensMatrices = new Float32Array(this.lenses.instanceMatrix.array);
     this.world.add(this.lenses);
 
     // Hooks nest: the wet road wraps the asphalt's own, and snow lies over both.
@@ -211,6 +245,8 @@ export class DrivingScene {
       ),
     );
     setLayer(this.overlays.group, OVERLAY);
+    this.vision.lines.layers.set(OVERLAY);
+    this.scene.add(this.vision.lines);
     this.cloud.layers.set(OVERLAY);
     this.cloud.layers.enable(LIDAR);
     for (const object of [this.beams.group, this.rain.object, this.snowfall.mesh, this.spray.object]) {
@@ -237,6 +273,35 @@ export class DrivingScene {
     this.setNight(true);
   }
 
+  private updateImagery(x: number, y: number) {
+    this.drive.imagery?.forEach(({ x: col, y: row, bounds, url: local }, i) => {
+      const [west, south, east, north] = bounds;
+      const dx = Math.max(west - x, 0, x - east);
+      const dy = Math.max(south - y, 0, y - north);
+      const visible = dx * dx + dy * dy <= LANDMARK_VIEW ** 2;
+      const existing = this.imagery.get(i);
+      if (existing) {
+        existing.visible = visible && !!existing.material.map;
+        return;
+      }
+      if (!visible) return;
+      const material = new THREE.MeshStandardMaterial({ roughness: 1 });
+      const tile = new THREE.Mesh(new THREE.PlaneGeometry(east - west, north - south), material);
+      tile.position.set((east + west) / 2, (north + south) / 2, -0.035);
+      tile.visible = false;
+      this.imagery.set(i, tile);
+      this.world.add(tile);
+      this.snow.apply(material, "ground");
+      const url = local ?? apiUrl(`/driving/drives/${encodeURIComponent(this.drive.id)}/imagery/${col}/${row}`);
+      this.tileLoader.load(url, (map) => {
+        if (this.disposed) return map.dispose();
+        map.colorSpace = THREE.SRGBColorSpace;
+        material.map = map;
+        material.needsUpdate = true;
+      }, undefined, () => console.warn("Satellite imagery unavailable", col, row));
+    });
+  }
+
   private bays(material: THREE.Material): THREE.InstancedMesh {
     const bays = parkingBays(this.drive);
     // Each bay is its two long sides; the neighbour draws the shared one again, unseen.
@@ -259,7 +324,7 @@ export class DrivingScene {
   }
 
   private buildLenses(): THREE.InstancedMesh {
-    const signals = this.props.filter((prop) => prop.model === "traffic-signal");
+    const signals = this.signals;
     const mesh = new THREE.InstancedMesh(
       new THREE.CircleGeometry(0.25, 24).rotateY(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ toneMapped: false }),
@@ -361,8 +426,13 @@ export class DrivingScene {
 
     this.paint.visible = show.lanes;
     this.city.visible = show.buildings;
+    this.mappedBarriers.visible = show.street;
+    if (show.street) this.mappedBarriers.cull(frame.ego.x, frame.ego.y, PROP_VIEW);
+    this.updateImagery(frame.ego.x, frame.ego.y);
+    if (show.buildings) this.city.cull(frame.ego.x, frame.ego.y, LANDMARK_VIEW, show.satellite);
+    setCityClip(frame.ego.x, frame.ego.y, LANDMARK_VIEW);
     this.placeEverything(state, camera);
-    if (show.signals) this.lightSignals(frame.time);
+    if (show.signals) this.lightSignals(frame);
     this.lenses.visible = show.signals;
 
     this.overlays.update(state.overlay);
@@ -442,6 +512,7 @@ export class DrivingScene {
     }
     if (show.people) {
       for (const { pose, stride } of frame.people) {
+        if (Math.hypot(pose.x - ego.x, pose.y - ego.y) > PEOPLE_VIEW) continue;
         // Left foot, together, right foot, together.
         const step = [1, 0, 2, 0][Math.floor(stride * 4) % 4];
         instances.add(`pedestrian-${step}`, pose.x, pose.y, KERB * 0.5, pose.heading, null, false);
@@ -450,19 +521,20 @@ export class DrivingScene {
     }
     for (const prop of this.props) {
       const distance = Math.hypot(prop.x - ego.x, prop.y - ego.y);
-      const landmark = prop.z === 0 && prop.model !== "traffic-cone";
-      if (landmark ? !show.buildings : distance > PROP_VIEW) continue;
+      const landmark = prop.z === 0 && prop.model !== "traffic-cone" && prop.model !== "street-tree";
+      if (landmark ? !show.buildings || distance > LANDMARK_VIEW : distance > PROP_VIEW) continue;
       if (!landmark && !(prop.model.includes("signal") ? show.signals : show.street)) continue;
       instances.add(prop.model, prop.x, prop.y, prop.z, prop.heading, null, false);
       if (landmark) continue;
       if (distance > 90) {
         // Too far for its contact shadow to show.
       } else if (prop.model === "street-tree") {
-        contact.add(prop.x, prop.y, 0, 2.6, 2.6, 1.6, 0.55, true);
+        contact.add(prop.x, prop.y, 0, 2.6, 2.6, 1.6, 0.55, true, prop.z);
+        contact.add(prop.x, prop.y, 0, 0.48, 0.48, 0.24, 0.68, true, prop.z);
       } else if (prop.model === "bus-shelter" || prop.model === "subway-entrance") {
-        contact.add(prop.x, prop.y, prop.heading, 4.4, 1.8, 0.7, 0.6);
+        contact.add(prop.x, prop.y, prop.heading, 4.4, 1.8, 0.7, 0.6, false, prop.z);
       } else {
-        contact.add(prop.x, prop.y, 0, 0.5, 0.5, 0.35, 0.6, true);
+        contact.add(prop.x, prop.y, 0, 0.5, 0.5, 0.35, 0.6, true, prop.z);
       }
       if (lit && prop.model === "street-lamp" && distance < LAMP_VIEW) {
         // The head hangs 1.8 m out from the pole, over the road.
@@ -480,18 +552,27 @@ export class DrivingScene {
     spray.end(frame.time, Math.min(conditions.rain / 5, 1));
   }
 
-  private lightSignals(time: number): void {
-    const signals = this.lenses.count / LENSES.length;
-    for (let i = 0; i < signals; i++) {
+  private lightSignals({ time, ego }: Frame): void {
+    let count = 0;
+    const stride = LENSES.length * 16;
+    for (let i = 0; i < this.signals.length; i++) {
+      const { x, y } = this.signals[i];
+      if ((x - ego.x) ** 2 + (y - ego.y) ** 2 > PROP_VIEW ** 2) continue;
+      this.lenses.instanceMatrix.array.set(
+        this.lensMatrices.subarray(i * stride, (i + 1) * stride), count * 16,
+      );
       // Two heads to a stop line, near and far side of the junction.
       const state = signalState(this.drive.route_signals[i >> 1], time);
       LENSES.forEach((lens, k) => {
         const on = lens.state === state;
         this.shade.setHex(on ? lens.color : LENS_OFF);
         if (on) this.shade.multiplyScalar(2.2); // past white, so that it blooms
-        this.lenses.setColorAt(i * LENSES.length + k, this.shade);
+        this.lenses.setColorAt(count + k, this.shade);
       });
+      count += LENSES.length;
     }
+    this.lenses.count = count;
+    this.lenses.instanceMatrix.needsUpdate = true;
     if (this.lenses.instanceColor) this.lenses.instanceColor.needsUpdate = true;
   }
 
@@ -532,7 +613,20 @@ export class DrivingScene {
   /** A small extra view, straight to the canvas. Wet reflections belong to the main camera. */
   renderView(camera: THREE.PerspectiveCamera, overlays: boolean): void {
     if (overlays) camera.layers.enable(OVERLAY);
+    // The SLAM view hides the world; the car's own cameras still see it.
+    const mapping = !this.world.visible;
+    const { backgroundIntensity } = this.scene;
+    if (mapping) {
+      this.world.visible = true;
+      this.slam!.group.visible = false;
+      this.scene.backgroundIntensity = this.materials.intensity[this.night ? "night" : "day"];
+    }
     this.renderer.render(this.scene, camera);
+    if (mapping) {
+      this.world.visible = false;
+      this.slam!.group.visible = true;
+      this.scene.backgroundIntensity = backgroundIntensity;
+    }
   }
 
   renderLidar(): void {
@@ -546,7 +640,14 @@ export class DrivingScene {
 
   /** Models are shared between drives and stay loaded; everything else goes. */
   dispose(): void {
+    this.disposed = true;
+    for (const { material } of this.imagery.values()) {
+      material.map?.dispose();
+      material.dispose();
+    }
     this.instances.dispose();
+    this.vision.dispose();
+    this.mappedBarriers.dispose();
     for (const part of [
       this.overlays, this.beams, this.spray, this.rain, this.snowfall, this.snow, this.tracks,
       this.wet, this.contact, this.occlusion, this.output, this.materials,

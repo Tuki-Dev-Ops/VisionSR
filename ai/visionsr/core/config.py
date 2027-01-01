@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     data_go_kr_key: str = ""  # KMA weather, traffic signals, Seoul buses
     its_api_key: str = ""  # ITS national traffic, events and CCTV
     nvidia_api_key: str = ""  # NVIDIA NIM
+    vworld_api_key: str = ""
 
 
 @lru_cache(maxsize=1)

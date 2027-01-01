@@ -7,6 +7,7 @@ Number plates are already blurred in that video. Faces are not checked.
 from __future__ import annotations
 
 import asyncio
+import math
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from visionsr.core.config import REPO_ROOT, get_settings
+from visionsr.core.errors import DriveNotFoundError
 from visionsr.driving.drives import load_snapshot
 from visionsr.driving.nvidia import (
     DETECT_MODEL,
@@ -72,12 +74,16 @@ def _frame(video: Path, index: int) -> bytes | None:
 
 
 async def _ask(kind: str, request: FrameRequest) -> dict[str, Any]:
-    footage = load_snapshot(request.drive).get("footage") or {}
+    try:
+        snapshot = await asyncio.to_thread(load_snapshot, request.drive)
+    except DriveNotFoundError:
+        raise HTTPException(404, "Unknown drive") from None
+    footage = snapshot.get("footage") or {}
     video = FOOTAGE_DIR / Path(footage.get("video") or "").name
     if not footage.get("video") or not video.is_file():
         raise HTTPException(404, f"Drive {request.drive!r} has no video to look at")
     hz = float(footage["hz"])
-    index = round(request.time * hz)
+    index = math.floor(request.time * hz)
     key = (kind, request.drive, index)
     if key in _cache:
         return _cache[key]

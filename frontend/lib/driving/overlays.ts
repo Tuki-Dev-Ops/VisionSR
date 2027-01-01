@@ -216,7 +216,7 @@ export class Overlays {
       mesh.count = 0;
       return mesh;
     };
-    this.zones = flat(new THREE.RingGeometry(0.86, 1, 40), 64, 0.8, 5);
+    this.zones = flat(new THREE.PlaneGeometry(1, 1), 64 * 4, 0.8, 5);
     this.spaces = flat(new THREE.PlaneGeometry(1, 1), 64, 0.32, 5);
 
     // Seen from anywhere: a ring on the road, and a post standing in it.
@@ -333,13 +333,24 @@ export class Overlays {
 
   private drawZones(actors: readonly Actor[]): void {
     let count = 0;
-    for (const { pose, length, width, speed, level } of actors) {
+    for (const { pose, length, width, level } of actors) {
       if (count === this.zones.instanceMatrix.count) break;
       this.turn.setFromAxisAngle(UP, pose.heading);
-      this.at.set(pose.x, pose.y, GROUND_Z);
-      this.scale.set(length / 2 + 0.7 + speed * 0.12, width / 2 + 0.7, 1);
-      this.zones.setMatrixAt(count, this.matrix.compose(this.at, this.turn, this.scale));
-      this.zones.setColorAt(count++, this.shade.setHex(RISK_COLOR[level]));
+      const c = Math.cos(pose.heading), s = Math.sin(pose.heading);
+      const l = length + 0.5, w = width + 0.5, stroke = 0.1;
+      this.shade.setHex(RISK_COLOR[level]);
+      for (const sign of [-1, 1]) {
+        const side = sign * (w - stroke) / 2;
+        this.at.set(pose.x - s * side, pose.y + c * side, GROUND_Z);
+        this.scale.set(l, stroke, 1);
+        this.zones.setMatrixAt(count, this.matrix.compose(this.at, this.turn, this.scale));
+        this.zones.setColorAt(count++, this.shade);
+        const end = sign * (l - stroke) / 2;
+        this.at.set(pose.x + c * end, pose.y + s * end, GROUND_Z);
+        this.scale.set(stroke, w - 2 * stroke, 1);
+        this.zones.setMatrixAt(count, this.matrix.compose(this.at, this.turn, this.scale));
+        this.zones.setColorAt(count++, this.shade);
+      }
     }
     publish(this.zones, count);
   }

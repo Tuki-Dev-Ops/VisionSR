@@ -141,7 +141,7 @@ void main() {
     float x = vPlace.x / vShape.x;
     float side = vPlace.y / (vShape.y + vPlace.x * 0.2);
     float beam = smoothstep(0.02, 0.16, x) * pow(1.0 - x, 2.0) * exp(-2.5 * side * side);
-    color = vec3(0.85, 0.93, 1.0) * 0.22 * beam * smoothstep(1.0, 0.8, abs(side) * 0.7);
+    color = vec3(0.85, 0.93, 1.0) * 0.22 * beam * (1.0 - smoothstep(0.8, 1.0, abs(side) * 0.7));
   }
   gl_FragColor = vec4(color, 0.0);
 }

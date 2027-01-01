@@ -475,9 +475,10 @@ export function findSpaces(ego: Pose, obstacles: readonly Box[], drive: Drive): 
     (o) => Math.abs(o.pose.x - ego.x) < RANGE + 20 && Math.abs(o.pose.y - ego.y) < RANGE + 20,
   );
   const spaces: ParkingSpace[] = [];
+  const own = { pose: ego, length: EGO_LENGTH, width: EGO_WIDTH };
   const add = (id: number, pose: Pose, length: number, width: number, kind: ParkingSpace["kind"], fits: boolean) => {
     const distance = Math.hypot(pose.x - ego.x, pose.y - ego.y);
-    if (distance <= RANGE) spaces.push({ id, pose, length, width, kind, fits, distance });
+    if (distance <= RANGE && !overlaps(own, { pose, length, width })) spaces.push({ id, pose, length, width, kind, fits, distance });
   };
 
   // Looked up box by box: far fewer pairs than testing every bay against every box.

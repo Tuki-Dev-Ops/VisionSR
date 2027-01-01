@@ -1,8 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { useDrive, useFeeds } from "@/hooks/useDriving";
-import type { LiveFeeds } from "@/lib/driving/api";
+import { useMutation } from "@tanstack/react-query";
+import { useDrive, useFeeds, useServices } from "@/hooks/useDriving";
+import { analyzeFrame, type LiveFeeds } from "@/lib/driving/api";
 import { useDrivingStore } from "@/store/drivingStore";
 
 const UNAVAILABLE = "Not available";
@@ -22,7 +23,7 @@ function weatherText({ temperature_c, precipitation_mm, precipitation_type, sour
   const falling =
     precipitation_mm > 0
       ? `${precipitation_type && precipitation_type !== "none" ? precipitation_type : "precipitation"} ${precipitation_mm} mm`
-      : "dry";
+      : precipitation_type && precipitation_type !== "none" ? precipitation_type : "dry";
   return `${temperature_c.toFixed(0)}°C, ${falling}, from ${source}`;
 }
 
@@ -51,7 +52,9 @@ export function Conditions() {
         <h2 className="font-semibold">On this road now</h2>
         {drive && (
           <p className="text-[11px] text-fg-muted">
-            Drive recorded {new Date(drive.recorded_at).getFullYear()}
+            {drive.raw.length || drive.footage
+              ? `Drive recorded ${new Date(drive.recorded_at).getFullYear()}`
+              : "Simulated drive · OSM"}
           </p>
         )}
       </div>
@@ -86,6 +89,48 @@ export function Conditions() {
               : missing}
         </Row>
       </dl>
+      {drive?.footage?.video && <FrameAnalysis key={driveId} drive={driveId} />}
     </section>
+  );
+}
+
+function FrameAnalysis({ drive }: { drive: string }) {
+  const services = useServices();
+  const ready = useDrivingStore((s) => s.frame !== null);
+  const analysis = useMutation({
+    mutationFn: ({ kind, time }: { kind: "detect" | "reason"; time: number }) =>
+      analyzeFrame(drive, time, kind),
+    retry: false,
+  });
+  if (services.isPending) return null;
+  const service = services.data?.find((entry) => entry.id === "nvidia");
+  if (service?.status !== "connected") {
+    return <p className="mt-2 text-fg-muted">
+      {service?.env ? `NVIDIA requires ${service.env} on the server.` : "NVIDIA status unavailable"}
+    </p>;
+  }
+  return (
+    <div className="mt-2 space-y-1">
+      <p>Send one recorded frame to NVIDIA. Faces may be visible.</p>
+      {(["detect", "reason"] as const).map((kind) => (
+        <button
+          key={kind}
+          type="button"
+          className="mr-2 rounded border border-border px-2 py-1 disabled:opacity-50"
+          disabled={!ready || analysis.isPending}
+          onClick={() => {
+            const frame = useDrivingStore.getState().frame;
+            if (frame) analysis.mutate({ kind, time: frame.time });
+          }}
+        >
+          {kind === "detect" ? "Detect objects" : "Describe scene"}
+        </button>
+      ))}
+      <p role="status" className="break-words">
+        {analysis.isPending && "Analyzing recorded frame…"}
+        {analysis.error?.message}
+        {analysis.data && `${analysis.data.time.toFixed(2)} s · ${analysis.data.model} · ${analysis.data.text}`}
+      </p>
+    </div>
   );
 }

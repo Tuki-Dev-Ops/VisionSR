@@ -96,8 +96,16 @@ export function getDrives(signal?: AbortSignal): Promise<DriveSummary[]> {
   return requestJson(apiUrl("/driving/drives"), { signal });
 }
 
-export function getDrive(id: string, signal?: AbortSignal): Promise<Drive> {
-  return requestJson(drivePath(id), { signal });
+export async function getDrive(id: string, signal?: AbortSignal): Promise<Drive> {
+  const base = `/driving/satellite/${encodeURIComponent(id)}`;
+  const [drive, satellite, survey] = await Promise.all([
+    requestJson<Drive>(drivePath(id), { signal }),
+    requestJson<Drive["satellite"]>(base + ".json", { signal }).catch(() => undefined),
+    requestJson<Drive["survey"]>(`/driving/survey/${encodeURIComponent(id)}.json`, { signal }).catch(() => undefined),
+  ]);
+  drive.survey = survey;
+  if (!satellite || drive.imagery?.length) return drive;
+  return { ...drive, satellite, imagery: [{ x: 0, y: 0, bounds: satellite.bounds, url: base + ".webp" }] };
 }
 
 export function getFeeds(id: string, signal?: AbortSignal): Promise<LiveFeeds> {
@@ -112,4 +120,25 @@ export async function getSlam(id: string, signal?: AbortSignal): Promise<SlamMap
   const payload = await requestJson<SlamPayload>(`${drivePath(id)}/slam`, { signal });
   const bytes = Uint8Array.from(atob(payload.points), (c) => c.charCodeAt(0));
   return { ...payload, points: new Float32Array(bytes.buffer) };
+}
+
+export async function analyzeFrame(drive: string, time: number, kind: "detect" | "reason") {
+  const reply = await requestJson<{
+    time: number;
+    model: string;
+    objects?: { label: string; confidence: number }[];
+    assessment?: { summary: string };
+  }>(apiUrl(`/driving/nvidia/${kind}`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ drive, time }),
+  });
+  const labels = reply.objects?.slice(0, 8).map(
+    (item) => `${item.label} ${Math.round(item.confidence * 100)}%`,
+  );
+  return {
+    time: reply.time,
+    model: reply.model,
+    text: reply.assessment?.summary ?? (labels?.join(", ") || "No objects detected"),
+  };
 }

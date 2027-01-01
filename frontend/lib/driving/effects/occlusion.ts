@@ -9,10 +9,11 @@ import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 
 /* ---------------------------------------------------------------- contact decals */
 
-const DECAL_FLOATS = 8;
+const DECAL_FLOATS = 9;
 
 const DECAL_VERTEX = /* glsl */ `
 attribute vec4 pose;   // x, y, cos, sin
+attribute float baseZ;
 attribute vec4 shape;  // half length, half width, softness, strength (negative when round)
 varying vec2 vLocal;
 varying vec4 vShape;
@@ -20,7 +21,7 @@ void main() {
   vShape = shape;
   vLocal = position.xy * (shape.xy + shape.z * 1.6);
   vec2 at = pose.xy + mat2(pose.z, pose.w, -pose.w, pose.z) * vLocal;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(at, 0.0, 1.0);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(at, baseZ, 1.0);
 }`;
 
 const DECAL_FRAGMENT = /* glsl */ `
@@ -85,6 +86,7 @@ export class ContactShadows {
     const { geometry } = this.mesh;
     geometry.setAttribute("pose", new THREE.InterleavedBufferAttribute(this.buffer, 4, 0));
     geometry.setAttribute("shape", new THREE.InterleavedBufferAttribute(this.buffer, 4, 4));
+    geometry.setAttribute("baseZ", new THREE.InterleavedBufferAttribute(this.buffer, 1, 8));
   }
 
   begin(): void {
@@ -97,7 +99,7 @@ export class ContactShadows {
    */
   add(
     x: number, y: number, heading: number, length: number, width: number,
-    softness: number, strength: number, round = false,
+    softness: number, strength: number, round = false, baseZ = 0,
   ): void {
     const at = this.count * DECAL_FLOATS;
     if (at === this.data.length) {
@@ -116,6 +118,7 @@ export class ContactShadows {
     data[at + 5] = width / 2;
     data[at + 6] = softness;
     data[at + 7] = round ? -strength : strength;
+    data[at + 8] = baseZ;
     this.count++;
   }
 

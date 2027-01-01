@@ -208,6 +208,9 @@ interface Covered {
   key: THREE.Material["customProgramCacheKey"];
 }
 
+// During a route change two scenes may temporarily share the vehicle library.
+const owners = new WeakMap<THREE.MeshStandardMaterial, SnowCover>();
+
 /** Puts snow on materials that already exist. One instance serves the whole scene. */
 export class SnowCover {
   private readonly blank = new THREE.DataTexture(new Uint8Array([128, 128, 0, 0]), 1, 1);
@@ -230,6 +233,8 @@ export class SnowCover {
    */
   apply(material: THREE.MeshStandardMaterial, kind: SnowKind): void {
     if (this.covered.has(material)) return;
+    owners.get(material)?.release(material);
+    owners.set(material, this);
     const hook = material.onBeforeCompile;
     const key = material.customProgramCacheKey;
     // The default key is the hook's source, so read it while the old hook is still in place.
@@ -275,13 +280,17 @@ export class SnowCover {
     this.tracks.snowRutsView.value = tracks.uniforms.snowRutsView.value;
   }
 
+  private release(material: THREE.MeshStandardMaterial): void {
+    const { hook, key } = this.covered.get(material)!;
+    material.onBeforeCompile = hook;
+    material.customProgramCacheKey = key;
+    material.needsUpdate = true;
+    owners.delete(material);
+    this.covered.delete(material);
+  }
+
   dispose(): void {
-    for (const { material, hook, key } of this.covered.values()) {
-      material.onBeforeCompile = hook;
-      material.customProgramCacheKey = key;
-      material.needsUpdate = true;
-    }
-    this.covered.clear();
+    for (const material of this.covered.keys()) this.release(material);
     this.blank.dispose();
   }
 }
@@ -330,7 +339,7 @@ void main() {
   float ahead = dot(fromBeam, beamAlong);
   float off = length(fromBeam - beamAlong * ahead) / max(ahead * 0.32 + 0.4, 0.01);
   float lit = step(0.0, ahead) * (1.0 - smoothstep(0.4, 1.0, off)) / (1.0 + ahead * ahead * 0.012);
-  float fade = smoothstep(0.5, 1.6, away) * (1.0 - smoothstep(${BOX * 0.32}, ${BOX * 0.5}, away));
+  float fade = smoothstep(0.5, 1.6, away) * (1.0 - smoothstep(${BOX * 0.32}, ${(BOX * 0.5).toFixed(2)}, away));
   // A streak spreads the same light over more of the picture.
   vLight = vec4(light + beamLight * lit, fade * sqrt(size / (size + run * 0.5)));
 }`;

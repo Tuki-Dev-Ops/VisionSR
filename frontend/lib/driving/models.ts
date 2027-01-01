@@ -9,12 +9,20 @@ import * as THREE from "three";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
+import type { BuildingVolume } from "./city.ts";
+
 export type ModelPart = "paint" | "glass" | "tail" | "head" | "detail";
 export type CityPart = "tower" | "office" | "shop" | "roof";
 
+type Placement = [
+  id: string, x: number, y: number, z: number, turn: number,
+  sx: number, sy: number, sz: number,
+];
+
 export interface ModelMeta {
   id: string;
-  folder: "vehicles" | "props";
+  folder: "vehicles" | "props" | "parts";
+  parts?: Placement[];
   /** Length (x), width (y, without mirrors) and height (z). */
   size: [number, number, number];
   brand?: string;
@@ -158,9 +166,23 @@ async function fetchModels(): Promise<ModelLibrary> {
   return models;
 }
 
-/** The buildings along a recorded drive. The caller owns (and disposes) the geometries. */
-export async function loadCity(driveId: string): Promise<Map<CityPart, THREE.BufferGeometry>> {
-  return (await loadMeshes(`/driving/${driveId}-city.glb`)) as Map<CityPart, THREE.BufferGeometry>;
+/** Static export ships copies of ai/configs/driving/city/*.json.gz. */
+export async function loadCity(driveId: string, survey?: import("./world.ts").Drive["survey"]) {
+  const city = await baseCity(driveId);
+  if (!survey) return city;
+  const remove = new Set(survey.remove);
+  return city.filter((_, i) => !remove.has(i)).concat(survey.buildings);
+}
+
+async function baseCity(driveId: string): Promise<BuildingVolume[]> {
+  const response = await fetch(`/driving/city/${encodeURIComponent(driveId)}.json.gz`);
+  if (response.status === 404) return [];
+  if (!response.ok) throw new Error(`City ${driveId}: HTTP ${response.status}`);
+  // Some static servers already apply Content-Encoding: gzip.
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).json();
 }
 
 /** Copies of one model at one level of detail; its parts share the placement buffer. */
@@ -188,16 +210,28 @@ class Batch {
     this.bind();
   }
 
-  add(x: number, y: number, z: number, heading: number, color: THREE.Color, lamp: number): void {
+  add(
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    color: THREE.Color,
+    lamp: number,
+    sx = 1,
+    sy = 1,
+    sz = 1,
+  ): void {
     if (this.count === this.capacity) this.grow();
     const at = this.count * 16;
-    const [c, s] = [Math.cos(heading), Math.sin(heading)];
+    const c = Math.cos(heading);
+    const s = Math.sin(heading);
     const m = this.places;
-    // Column-major turn about z; the other elements keep the values `bind` gave them.
-    m[at] = c;
-    m[at + 1] = s;
-    m[at + 4] = -s;
-    m[at + 5] = c;
+    // Column-major local scale followed by rotation about z and translation.
+    m[at] = c * sx;
+    m[at + 1] = s * sx;
+    m[at + 4] = -s * sy;
+    m[at + 5] = c * sy;
+    m[at + 10] = sz;
     m[at + 12] = x;
     m[at + 13] = y;
     m[at + 14] = z;
@@ -231,7 +265,6 @@ class Batch {
 
   private bind(): void {
     for (let i = this.count; i < this.capacity; i++) {
-      this.places[i * 16 + 10] = 1;
       this.places[i * 16 + 15] = 1;
     }
     const buffer = (values: Float32Array, size: number) => {
@@ -261,7 +294,7 @@ export class Instances {
   readonly group = new THREE.Group();
   private readonly batches = new Map<
     string,
-    { near: Batch; far: Batch; reach: number; color: THREE.Color }
+    { near: Batch; far: Batch; reach: number; color: THREE.Color; parts?: Placement[] }
   >();
   private readonly colors = new Map<string, THREE.Color>();
   private readonly viewer = new THREE.Vector3();
@@ -295,8 +328,20 @@ export class Instances {
     }
     const { viewer } = this;
     const away = Math.hypot(x - viewer.x, y - viewer.y, z - viewer.z);
-    const level = away < batch.reach ? batch.near : batch.far;
-    level.add(x, y, z, heading, tint, braking ? BRAKE_LAMP : RUNNING_LAMP);
+    const level = away < batch.reach ? "near" : "far";
+    const lamp = braking ? BRAKE_LAMP : RUNNING_LAMP;
+    batch[level].add(x, y, z, heading, tint, lamp);
+    if (!batch.parts) return;
+    // Keep attachments at their parent's LOD, batching across all vehicle types and poses.
+    const c = Math.cos(heading);
+    const s = Math.sin(heading);
+    for (const [id, dx, dy, dz, turn, sx, sy, sz] of batch.parts) {
+      const part = this.batches.get(id) ?? this.open(id);
+      part[level].add(
+        x + c * dx - s * dy, y + s * dx + c * dy, z + dz,
+        heading + turn, tint, lamp, sx, sy, sz,
+      );
+    }
   }
 
   end(): void {
@@ -323,6 +368,7 @@ export class Instances {
     const landmark = longest > LANDMARK_M;
     const prop = folder === "props";
     const batch = {
+      parts: model.meta.parts,
       near: new Batch(model.near, true, landmark, prop),
       far: new Batch(model.far, false, landmark, prop),
       reach: NEAR_M + longest / 2,

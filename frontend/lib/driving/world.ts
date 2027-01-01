@@ -59,12 +59,25 @@ export interface Footage {
 }
 
 export interface Drive {
+  survey?: {
+    lines: { points: Point[]; code: string; kind: string }[];
+    walks: { ring: Point[]; holes: Point[][] }[];
+    marks: { ring: Point[]; holes: Point[][]; kind: string }[];
+    lights: Point[];
+    buildings: import("./city.ts").BuildingVolume[];
+    remove: number[];
+  };
   id: string;
   title: string;
   road: string;
   recorded_at: string;
   source: string;
   origin: [number, number];
+  trees?: Point[];
+  furniture?: ["street-lamp" | "traffic-camera", number, number][];
+  barriers?: { id: number; kind: string; line: Point[]; height: number; width: number }[];
+  imagery?: { x: number; y: number; bounds: [number, number, number, number]; url?: string }[];
+  satellite?: { date: string; credit: string; bounds: [number, number, number, number] };
   speed_limit_kmh: number;
   hz: number;
   path: Point[];

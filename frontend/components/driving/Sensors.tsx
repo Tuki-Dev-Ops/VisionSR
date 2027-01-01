@@ -54,12 +54,12 @@ function FrontCamera({ className }: { className: string }) {
   const [broken, setBroken] = React.useState<string | null>(null);
 
   const video = drive?.footage?.video;
-  if (!video || !replaying || video === broken) {
+  if (!video || !drive?.footage || !replaying || video === broken) {
     return <SimulatedCamera id="front" name="Front" className={className} />;
   }
   return (
     <Tile name="Front" origin="recorded" off={!on} className={className}>
-      <RecordedVideo key={video} src={video} onError={setBroken} />
+      <RecordedVideo key={video} src={video} hz={drive.footage.hz} onError={setBroken} />
     </Tile>
   );
 }
@@ -97,11 +97,18 @@ function Credits() {
       <a className={link} href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
         OpenStreetMap contributors
       </a>
+      {drive?.satellite ? <span title={drive.satellite.credit}> · Copernicus Sentinel-2 {drive.satellite.date} (가공)</span>
+        : drive?.imagery?.length ? " · 국토교통부 브이월드" : null}
+      {!!drive?.trees?.length && !drive.footage && (
+        <a className={link} href="https://data.seoul.go.kr/dataList/OA-23040/S/1/datasetView.do" target="_blank" rel="noreferrer">
+          {" · 서울시 가로수"}
+        </a>
+      )}
       {drive && (
         <>
           {", "}
           <a className={link} href={drive.source} target="_blank" rel="noreferrer">
-            {drive.footage ? "video from Wikimedia Commons" : "GPS trace"}
+            {drive.footage ? "video from Wikimedia Commons" : drive.raw.length ? "GPS trace" : "Simulated route"}
           </a>
         </>
       )}

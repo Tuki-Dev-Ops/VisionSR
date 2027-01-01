@@ -5,6 +5,7 @@ import {
   MAX_STEER,
   predictImpact,
   predictPath,
+  replayMotion,
   steerLimit,
   stepCar,
   WallIndex,
@@ -14,6 +15,7 @@ import {
 import {
   EGO_MODEL,
   SIZES,
+  Track,
   type Actor,
   type Box,
   type Building,
@@ -127,7 +129,7 @@ function contains(ring: readonly Point[], x: number, y: number): boolean {
 }
 
 test("a parked car still gets guide lines, and a fast one cannot turn on the spot", () => {
-  near(predictPath(origin, 0, 0).poses.at(-1)!.x, 6);
+  near(predictPath(origin, 0, 0).left.at(-1)![0], 6 + LENGTH / 2);
   const { heading } = predictPath(origin, 20, MAX_STEER, 1).poses.at(-1)!;
   assert.ok(heading * 20 <= 4.001, "sideways acceleration stays under the cap");
 });
@@ -314,4 +316,23 @@ test("coasting slows down to a stop and stays there", () => {
   assert.ok(coasting.speed < 10 && coasting.speed > 9);
   assert.equal(run({ ...still, speed: 1 }, 0, 0, 10).speed, 0);
   near(run(still, 0, 1, 120).speed, 185 / 3.6, 0.01);
+});
+
+test("parking guides do not accelerate the car into an obstacle", () => {
+  const obstacle = [{ box: car((LENGTH + car(0, 0).length) / 2 + 3, 0), vx: 0, vy: 0 }];
+  for (const speed of [0, 0.5]) {
+    assert.equal(predictImpact(predictPath(origin, speed, 0), obstacle, open), null);
+  }
+  near(predictImpact(predictPath(origin, 1, 0), obstacle, open)!.time, 3, 0.02);
+});
+
+test("a stopped replay can accelerate into traffic", () => {
+  const motion = replayMotion(
+    { hz: 1, progress: [0, 0, 20, 30] } as Drive,
+    new Track([[0, 0], [20, 0], [20, 10]]),
+    0,
+  );
+  near(motion.poses.at(-1)!.y, 10);
+  const obstacle = [{ box: car(LENGTH + 10, 0), vx: 0, vy: 0 }];
+  near(predictImpact(motion, obstacle, open)!.time, 1.5, 0.01);
 });

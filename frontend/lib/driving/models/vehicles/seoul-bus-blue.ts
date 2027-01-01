@@ -88,15 +88,15 @@ export const seoulBusBlue: Vehicle = {
     kit.boxes("tail", [0.05, 0.5, 0.18], [-5.5, 0.78, 1.05]);
     kit.box("trim", [0.12, 2.3, 0.22], [5.45, 0, 0.42]);
     kit.box("trim", [0.12, 2.3, 0.22], [-5.45, 0, 0.42]);
-    kit.boxes("trim", [9.6, 0.05, 0.2], [0, 1.225, 0.4]);
+    kit.boxes("trim", [2.0, 0.05, 0.2], [-3.8, 1.225, 0.4]);
+    kit.boxes("trim", [4.2, 0.05, 0.2], [0.5, 1.225, 0.4]);
+    kit.boxes("trim", [1.0, 0.05, 0.2], [4.3, 1.225, 0.4]);
 
     // Roof battery and AC pods, top at 3.40 m.
     kit.box("grey", [3.0, 1.6, 0.28], [-1.2, 0, 3.26]);
     kit.box("grey", [2.6, 1.6, 0.28], [2.2, 0, 3.26]);
 
-    // Wheel arch shadows, then two axles: wheelbase 3.2 - (-2.2) = 5.4 m.
+    // Two axles: wheelbase 3.2 - (-2.2) = 5.4 m.
     kit.wheels([3.2, -2.2], 1.08, 0.48, 0.3);
-    kit.boxes("trim", [1.0, 0.06, 0.5], [3.2, 1.22, 0.95]);
-    kit.boxes("trim", [1.0, 0.06, 0.5], [-2.2, 1.22, 0.95]);
   },
 };

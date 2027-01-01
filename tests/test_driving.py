@@ -19,6 +19,32 @@ TRACED = [d for d in DRIVES if drives.load_replay(d)["raw"]]
 BUILT = [d for d in DRIVES if drives.load_replay(d)["buildings"]]
 
 
+@pytest.mark.parametrize("drive_id", DRIVES)
+def test_imagery_alignment(drive_id):
+    from backend.app.driving import tiles
+
+    drive = drives.load_replay(drive_id)
+    path = np.array(drive["path"])
+    covered = np.zeros(len(path), dtype=bool)
+    for tile in tiles(drive_id).values():
+        w, s, e, n = tile["bounds"]
+        assert w < e and s < n
+        covered |= ((path >= [w, s]) & (path <= [e, n])).all(axis=1)
+    assert covered.all()
+
+
+def test_satellite_credentials_stay_server_side(client, monkeypatch):
+    from visionsr.core.config import get_settings
+
+    base = f"/api/v1/driving/drives/{DRIVES[0]}"
+    monkeypatch.setattr(get_settings(), "vworld_api_key", "")
+    assert client.get(base).json()["imagery"] == []
+    monkeypatch.setattr(get_settings(), "vworld_api_key", "test-secret")
+    reply = client.get(base)
+    assert reply.json()["imagery"] and "test-secret" not in reply.text
+    assert client.get(base + "/imagery/0/0").status_code == 404
+
+
 def test_local_frame_round_trips():
     frame = LocalFrame(127.05, 37.5)
     points = np.array([[127.06, 37.51], [127.04, 37.49]])

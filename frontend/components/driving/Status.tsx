@@ -129,7 +129,7 @@ export function Status() {
         <Metric label="Change to left lane">
           <LaneChange side="left" />
         </Metric>
-        <Metric label="Predicted impact" title="What the car would hit if the wheel stays where it is">
+        <Metric label="Predicted impact" title="Next four seconds along the replay route or with the current steering angle">
           <PredictedImpact />
         </Metric>
         <Metric label="Change to right lane">

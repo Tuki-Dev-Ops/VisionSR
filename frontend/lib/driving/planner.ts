@@ -9,6 +9,8 @@
 import {
   EGO_MODEL,
   safeGap,
+  sampleAt,
+  type Track,
   SIZES,
   stoppingDistance,
   type Box,
@@ -47,7 +49,7 @@ export interface LaneChange {
 }
 
 /** A box on the ground; a wall is one with no width. */
-type Rect = Pick<Box, "pose" | "length" | "width">;
+export type Rect = Pick<Box, "pose" | "length" | "width">;
 
 /** Hyundai Ioniq 5, metres. */
 export const WHEELBASE = 3;
@@ -143,8 +145,7 @@ function onBody(pose: Pose, along: number, left: number): Point {
 
 /**
  * `steer` is the angle of the road wheels in radians, as in `CarState.wheel`, and is held.
- * A car too slow to cover MIN_REACH is predicted at the speed that does, so times then
- * mean "if it pulled away gently".
+ * Only visual guides extend beyond the actual travel distance.
  */
 export function predictPath(
   ego: Pose,
@@ -156,12 +157,17 @@ export function predictPath(
   const v = Math.max(Math.abs(speed), MIN_REACH / horizon) * (speed < 0 ? -1 : 1);
   const limit = steerLimit(speed);
   const wheel = clamp(steer, -limit, limit);
-  const poses = Array.from({ length: Math.round(horizon / step) + 1 }, (_, i) =>
-    advance(ego, v * step * i, wheel),
+  if (!(horizon > 0 && step > 0 && Number.isFinite(horizon / step))) {
+    throw new RangeError("Invalid prediction interval");
+  }
+  const count = Math.max(1, Math.ceil(horizon / step));
+  step = horizon / count;
+  const arc = (velocity: number) => Array.from({ length: count + 1 }, (_, i) =>
+    advance(ego, velocity * step * i, wheel),
   );
-
-  // Reversing sweeps the same ground as driving the arc forwards from its far end.
-  const forward = v < 0 ? poses.toReversed() : poses;
+  const poses = arc(speed);
+  const guides = v === speed ? poses : arc(v);
+  const forward = v < 0 ? guides.toReversed() : guides;
   const first = forward[0];
   const last = forward[forward.length - 1];
   const out = wheel > 0 ? -1 : 1;
@@ -191,6 +197,21 @@ export function predictPath(
 
 /* --------------------------------------------------------------- collision */
 
+type Motion = Pick<PredictedPath, "poses" | "step">;
+
+export function replayMotion(drive: Drive, path: Track, time: number): Motion {
+  const step = 0.1;
+  const poses = Array.from({ length: 41 }, (_, i) =>
+    path.at(sampleAt(drive.progress, (time + i * step) * drive.hz)),
+  );
+  return { poses, step };
+}
+
+function turnBetween(from: Pose, to: Pose): number {
+  const angle = to.heading - from.heading;
+  return Math.atan2(Math.sin(angle), Math.cos(angle));
+}
+
 const CELL = 10;
 
 interface Wall extends Rect {
@@ -202,7 +223,16 @@ interface Wall extends Rect {
 export class WallIndex {
   private readonly cells = new Map<number, Wall[]>();
 
-  constructor(buildings: readonly Building[]) {
+  constructor(buildings: readonly Building[], barriers: readonly Wall[] = []) {
+    for (const wall of barriers) {
+      const { x, y } = wall.pose;
+      const r = Math.hypot(wall.length, wall.width) / 2;
+      for (const key of cellsIn(x - r, y - r, x + r, y + r)) {
+        const cell = this.cells.get(key);
+        if (cell) cell.push(wall);
+        else this.cells.set(key, [wall]);
+      }
+    }
     buildings.forEach(({ ring }, id) => {
       ring.forEach(([ax, ay], i) => {
         const [bx, by] = ring[(i + 1) % ring.length];
@@ -281,6 +311,90 @@ function separation(
 const EGO = { length: LENGTH, width: WIDTH };
 const EGO_REACH = Math.hypot(LENGTH, WIDTH) / 2;
 
+/** Physical contacts use world geometry even when perception or warnings are off. */
+export class ManualPhysics {
+  private previous = new Map<string, { actual: Pose; recorded: Pose }>();
+  contact = false;
+
+  reset() {
+    this.previous.clear();
+    this.contact = false;
+  }
+
+  step(car: CarState, steer: number, pedal: number, dt: number, frame: Frame,
+    fixed: readonly Rect[], walls: WallIndex): CarState {
+    const desired = stepCar(car, steer, pedal, dt);
+    const travel = Math.hypot(desired.x - car.x, desired.y - car.y);
+    const radius = EGO_REACH + travel;
+    const nearby = (b: Rect) => Math.hypot(b.pose.x - car.x, b.pose.y - car.y)
+      <= radius + Math.hypot(b.length, b.width) / 2;
+    const solids: Rect[] = [...walls.near(car, radius), ...fixed.filter(nearby)];
+    const next = new Map<string, { actual: Pose; recorded: Pose }>();
+    let sweep = travel + Math.abs(turnBetween(car, desired)) * EGO_REACH;
+    const moving = [...frame.actors, ...frame.oncoming, ...frame.people].flatMap((actor) => {
+      const key = actor.kind + ":" + actor.id;
+      const end = actor.pose;
+      const prior = this.previous.get(key);
+      const wrapped = prior && Math.hypot(end.x - prior.recorded.x, end.y - prior.recorded.y) > 20;
+      const start = !prior || wrapped ? end : prior.actual;
+      next.set(key, { actual: end, recorded: end });
+      const distance = Math.hypot(end.x - start.x, end.y - start.y);
+      const turn = turnBetween(start, end);
+      const extent = Math.hypot(actor.length, actor.width) / 2;
+      const reach = radius + distance + extent;
+      if ((start.x - car.x) ** 2 + (start.y - car.y) ** 2 > reach ** 2) return [];
+      // A blocked vehicle can catch up gradually after the driver backs away.
+      const fraction = Math.min(1, (Math.abs(actor.speed) + 5) * dt / Math.max(distance, 1e-9));
+      sweep = Math.max(sweep, (distance + Math.abs(turn) * extent) * fraction);
+      actor.pose = { ...start };
+      next.set(key, { actual: actor.pose, recorded: end });
+      return [{ actor, start, end, turn, fraction, stopped: false }];
+    });
+    this.previous = next;
+    this.contact = false;
+    // Each body advances at most 4 cm before the next oriented-box check.
+    const steps = Math.max(1, Math.ceil(sweep / 0.04));
+    let state = car;
+    let blocked = false;
+    for (let i = 1; i <= steps; i++) {
+      const f = i / steps;
+      const candidate = blocked ? state : {
+        x: car.x + (desired.x - car.x) * f,
+        y: car.y + (desired.y - car.y) * f,
+        heading: car.heading + turnBetween(car, desired) * f,
+        wheel: desired.wheel, speed: desired.speed,
+      };
+      const gap = (a: Pose, b: Rect) => separation(EGO, a.x, a.y, a.heading, b);
+      const hits = (b: Rect) => {
+        const after = gap(candidate, b);
+        return after < 0.025 && after < gap(state, b);
+      };
+      if (!blocked && (solids.some(hits) || moving.some(({ actor }) => hits(actor)))) {
+        blocked = this.contact = true;
+        state = { ...state, wheel: desired.wheel, speed: 0 };
+      } else state = candidate;
+      for (const item of moving) {
+        if (item.stopped) continue;
+        const { actor, start, end, turn, fraction } = item;
+        const pose = actor.pose;
+        const before = gap(state, actor);
+        const { x, y, heading } = pose;
+        pose.x = start.x + (end.x - start.x) * f * fraction;
+        pose.y = start.y + (end.y - start.y) * f * fraction;
+        pose.heading = start.heading + turn * f * fraction;
+        const after = gap(state, actor);
+        if (after < 0.025 && after < before) {
+          Object.assign(pose, { x, y, heading });
+          item.stopped = this.contact = true;
+          actor.speed = 0;
+          if ("braking" in actor) actor.braking = true;
+        }
+      }
+    }
+    return state;
+  }
+}
+
 /**
  * Seconds until the ego first touches a rectangle moving at a constant velocity, or null
  * if that is not before `limit`.
@@ -289,7 +403,8 @@ const EGO_REACH = Math.hypot(LENGTH, WIDTH) / 2;
  * jumped over at any speed.
  */
 function firstContact(
-  { poses, step }: PredictedPath,
+  { poses, step }: Motion,
+  maxSpeed: number,
   target: Rect,
   vx: number,
   vy: number,
@@ -301,7 +416,7 @@ function firstContact(
   const moved = { ...target, pose: { ...target.pose } };
   let t = 0;
   while (t < horizon) {
-    const i = Math.floor(t / step + 1e-9);
+    const i = Math.min(Math.floor(t / step + 1e-9), poses.length - 2);
     const from = poses[i];
     const to = poses[i + 1];
     const egoVx = (to.x - from.x) / step;
@@ -312,14 +427,14 @@ function firstContact(
     moved.pose.x = target.pose.x + vx * t;
     moved.pose.y = target.pose.y + vy * t;
 
-    // Far apart, circles will do. The ego's speed is constant, so this may pass many poses.
+    // Far apart, circles will do. Bound speed across all segments.
     const apart = Math.sqrt((moved.pose.x - x) ** 2 + (moved.pose.y - y) ** 2) - reach;
     if (apart > 0) {
-      const fastest = Math.sqrt(egoVx ** 2 + egoVy ** 2) + Math.sqrt(vx ** 2 + vy ** 2);
+      const fastest = maxSpeed + Math.sqrt(vx ** 2 + vy ** 2);
       t += Math.max(apart, TOLERANCE) / fastest;
       continue;
     }
-    const spin = (to.heading - from.heading) / step;
+    const spin = turnBetween(from, to) / step;
     const gap = separation(EGO, x, y, from.heading + spin * since, moved);
     if (gap <= 0) return t;
     const fastest =
@@ -373,16 +488,21 @@ function contactPoint(a: Rect, b: Rect): Point {
 }
 
 export function predictImpact(
-  path: PredictedPath,
+  path: Motion,
   movers: readonly { box: Box; vx: number; vy: number }[],
   walls: WallIndex,
 ): Impact | null {
   const { poses, step } = path;
+  let stride = 0;
+  for (let i = 1; i < poses.length; i++) {
+    const prev = poses[i - 1];
+    stride = Math.max(stride, Math.hypot(poses[i].x - prev.x, poses[i].y - prev.y));
+  }
   let time = Infinity;
   let hit: { rect: Rect; vx: number; vy: number; target: Impact["target"] } | null = null;
 
   for (const { box, vx, vy } of movers) {
-    const t = firstContact(path, box, vx, vy, time);
+    const t = firstContact(path, stride / step, box, vx, vy, time);
     if (t === null) continue;
     time = t;
     hit = { rect: box, vx, vy, target: { kind: box.kind, id: box.id } };
@@ -390,10 +510,9 @@ export function predictImpact(
 
   const near = new Set<Wall>();
   // Poses are a stride apart, so half of one on either side leaves no ground unseen.
-  const stride = Math.hypot(poses[1].x - poses[0].x, poses[1].y - poses[0].y);
   for (const pose of poses) walls.near(pose, EGO_REACH + stride / 2, near);
   for (const wall of near) {
-    const t = firstContact(path, wall, 0, 0, time);
+    const t = firstContact(path, stride / step, wall, 0, 0, time);
     if (t === null) continue;
     time = t;
     hit = { rect: wall, vx: 0, vy: 0, target: { kind: "building", id: wall.id } };
@@ -410,7 +529,7 @@ export function predictImpact(
     pose: {
       x: from.x + (to.x - from.x) * part,
       y: from.y + (to.y - from.y) * part,
-      heading: from.heading + (to.heading - from.heading) * part,
+      heading: from.heading + turnBetween(from, to) * part,
     },
   };
   const other = {

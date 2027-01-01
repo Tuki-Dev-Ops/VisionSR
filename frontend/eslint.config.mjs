@@ -14,6 +14,7 @@ const eslintConfig = [
   {
     ignores: [
       "node_modules/**",
+      "public/maplibre-gl-*.mjs",
       ".next/**",
       "out/**",
       "build/**",

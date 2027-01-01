@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -122,7 +123,7 @@ def services() -> list[dict[str, str | None]]:
         }
 
     def keyed(key: str) -> str:
-        return "connected" if key else "needs_key"
+        return "connected" if key.strip() else "needs_key"
 
     data_go = "VISIONSR_DATA_GO_KR_KEY"
     return [
@@ -307,7 +308,7 @@ KMA_PRECIPITATION = {0: "none", 1: "rain", 2: "sleet", 3: "snow", 5: "rain", 6: 
 def _kma_values(values: dict[str, str]) -> dict[str, Any]:
     def number(name: str) -> float:
         value = float(values[name])
-        if abs(value) >= 900:
+        if not math.isfinite(value) or abs(value) >= 900:
             raise ValueError(name)
         return value
 
@@ -418,9 +419,16 @@ async def _open_meteo(client: httpx.AsyncClient, frame: LocalFrame) -> dict[str,
     response.raise_for_status()
     current = response.json()["current"]
     weather = {name: current.get(source) for name, source in fields.items()}
+    for name, value in weather.items():
+        if type(value) not in (float, int) or not math.isfinite(value):
+            weather[name] = None
     if weather["temperature_c"] is None or weather["precipitation_mm"] is None:
         raise ValueError("current")
+    if weather["precipitation_mm"] < 0:
+        raise ValueError("precipitation")
     code = current.get("weather_code")
+    if type(code) is not int or not 0 <= code <= 99:
+        code = None
     return weather | {
         "precipitation_type": None if code is None else _wmo_precipitation(code),
         "source": "Open-Meteo",

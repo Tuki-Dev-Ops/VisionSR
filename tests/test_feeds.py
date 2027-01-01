@@ -255,3 +255,10 @@ def test_services_route_reports_status_without_key_values(monkeypatch):
     assert status["its"] == status["nvidia"] == "needs_key"
     assert status["seoul"] == "sample"
     assert "s3cret" not in response.text
+
+
+async def test_invalid_weather_values_do_not_reach_ui():
+    def answer(request):
+        return httpx.Response(200, json={"current": {"temperature_2m": "bad", "precipitation": 0}})
+
+    assert (await run(answer))["weather"] is None

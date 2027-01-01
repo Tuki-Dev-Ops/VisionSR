@@ -1,8 +1,10 @@
 """Finish the 3D assets of the driving view with Blender's geometry library (no GPU).
 
     uv venv --python 3.11 .blender && uv pip install --python .blender/bin/python bpy==5.0.1
+    npm ci --prefix frontend
     node frontend/lib/driving/models/export.mjs /tmp/models.json
     .blender/bin/python scripts/build_models.py /tmp/models.json
+    node scripts/test_models.mjs
 
 Writes two kinds of file into ``frontend/public/driving/``, packed by ``npx gltfpack``
 (meshopt compression):
@@ -11,11 +13,15 @@ Writes two kinds of file into ``frontend/public/driving/``, packed by ``npx gltf
   primitive is rebuilt with real curvature (rounded sheet metal, round wheel arches, spoked
   wheels). Nodes are ``<id>.<part>`` up close and ``<id>.far.<part>`` at a distance, part being
   ``paint`` (tinted per car), ``glass``, ``tail``, ``head`` or ``detail`` (all the rest).
-* ``<drive>.glb``: the buildings along a recorded drive, raised from their OpenStreetMap
+* ``<drive>-city.glb``: the buildings along a recorded drive, raised from their OpenStreetMap
   outlines, with parapets and rooftop plant. UVs are metres, so windows keep one size.
 
 ``COLOR_0`` of a model holds linear colour times baked ambient occlusion in rgb, and the
 surface in alpha: ``roughness / 2``, plus 0.5 where it is metal.
+
+What repeats is stored once: wheels and the upper body of pedestrians are models of their own,
+and ``parts`` in ``models.json`` says where they go on each model. The limits on triangles are
+in ``BUDGETS``.
 
 Name some model ids after the JSON path to build only those, next to the JSON file.
 """
@@ -283,7 +289,7 @@ def open_arches(x: np.ndarray, half: np.ndarray, axles: list[Axle]) -> list[Axle
     return found
 
 
-def round_ring(rings: np.ndarray, cap: float, fine: bool) -> np.ndarray:
+def round_ring(rings: np.ndarray, cap: float, fine: bool, coarse: float) -> np.ndarray:
     """Round the corners of closed outlines, giving every outline the same number of points."""
     before, after = np.roll(rings, 1, 1) - rings, np.roll(rings, -1, 1) - rings
     long_before = np.linalg.norm(before, axis=2, keepdims=True)
@@ -295,17 +301,20 @@ def round_ring(rings: np.ndarray, cap: float, fine: bool) -> np.ndarray:
     columns = []
     count = rings.shape[1]
     for k in range(count):
-        steps = (4 if bend[k] > 40 else 2 if bend[k] > 12 else 1) if fine else 1
-        for t in np.linspace(0, 1, steps + 1):
+        steps = max(1, round((4 if bend[k] > 40 else 2 if bend[k] > 12 else 1) / coarse)) if fine else 1
+        flat = not fine and bend[k] < 25
+        for t in [0.5] if flat else np.linspace(0, 1, steps + 1):
             columns.append((1 - t) ** 2 * p[:, k] + 2 * t * (1 - t) * rings[:, k] + t * t * q[:, k])
         n = (k + 1) % count
         gap = np.linalg.norm(p[:, n] - q[:, k], axis=1).max()
-        for t in np.linspace(0, 1, int(gap / (0.24 if fine else 0.6)) + 2)[1:-1]:
+        for t in np.linspace(0, 1, int(gap / coarse / (0.24 if fine else 0.6)) + 2)[1:-1]:
             columns.append((1 - t) * q[:, k] + t * p[:, n])
     return np.stack(columns, 1)
 
 
-def smooth_loft(shape: Shape, axles: list[Axle], fine: bool, cap: float) -> list[Shape]:
+def smooth_loft(
+    shape: Shape, axles: list[Axle], fine: bool, cap: float, coarse: float
+) -> list[Shape]:
     rings = shape.info["rings"]
     if rings[-1, 0, 0] < rings[0, 0, 0]:
         rings = rings[::-1]
@@ -320,11 +329,11 @@ def smooth_loft(shape: Shape, axles: list[Axle], fine: bool, cap: float) -> list
     arches = open_arches(x, half, axles) if shape.surface == "paint" else []
 
     full = np.concatenate([half * [-1, 1], half[:, ::-1]], 1)
-    outline = round_ring(full, cap, fine)
+    outline = round_ring(full, cap, fine, coarse)
     if fine:
-        steps = np.array([-1, -0.5, 0, 0.5, 1])
+        steps = np.linspace(-1, 1, 5 if coarse < 1.5 else 3)
     else:
-        steps = np.array([-1, 1]) if len(x) < 9 else np.array([0])
+        steps = np.array([-1, 1]) if len(x) < 9 and coarse < 1.5 else np.array([0])
     stations = [x]
     for i in range(1, len(x) - 1):
         h = min(2.2 * cap, 0.48 * (x[i] - x[i - 1]), 0.48 * (x[i + 1] - x[i]))
@@ -342,16 +351,16 @@ def smooth_loft(shape: Shape, axles: list[Axle], fine: bool, cap: float) -> list
     ]
     stations = np.unique(np.concatenate([*stations, *ends]))
     gaps = [
-        np.linspace(a, b, int((b - a) / (0.3 if fine else 0.9)) + 2)[1:-1]
+        np.linspace(a, b, int((b - a) / coarse / (0.3 if fine else 0.9)) + 2)[1:-1]
         for a, b in pairwise(stations)
     ]
     stations = np.unique(np.concatenate([stations, *gaps]))
-    keep = np.concatenate([[True], np.diff(stations) > (0.012 if fine else 0.05)])
+    keep = np.concatenate([[True], np.diff(stations) > (0.016 if fine else 0.05) * coarse])
     keep[-1] = True
     for end in ends:
         keep |= np.isin(stations, end)
     for arch in arches:
-        turn = np.linspace(-math.pi / 2, math.pi / 2, 19 if fine else 8)
+        turn = np.linspace(-math.pi / 2, math.pi / 2, 19 if fine else 7)
         cut = arch.x + arch.arch * np.sin(turn)
         lip = arch.arch + (np.array([0.002, 0.03, 0.06]) if fine else np.array([0.002]))
         cut = np.concatenate([cut, arch.x - lip, arch.x + lip])
@@ -506,33 +515,68 @@ def cut_panel(shape: Shape, step: float) -> Shape:
     return Shape(shape.surface, *weld(np.array(done)), "panel")
 
 
-def follow(shape: Shape, before: BVHTree, after: BVHTree) -> None:
-    """Keep a panel's distance to the bodywork it lies on, now that the bodywork has curves."""
-    for i, p in enumerate(shape.points):
-        point = Vector(p)
-        near, normal, _, distance = before.find_nearest(point, 0.035)
-        if near is None:
-            continue
-        if normal.dot(point - near) < 0 and distance > 1e-4:
-            normal = -normal
-        hit = after.ray_cast(point + normal * 0.06, -normal, 0.14)[0]
-        if hit is not None:
-            shape.points[i] = hit + normal * max(distance, 0.004)
+def follow(panel: Shape, before: BVHTree, after: BVHTree, end: bool) -> None:
+    """Move a panel by as much as the bodywork under it moved when it got its curves.
+
+    The bodywork is read as a height field along one axis, so that a lamp and the housing
+    behind it move by the same amount and stay in order."""
+    corner = panel.points[panel.faces]
+    facing = np.abs(np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0]).sum(0))
+    axis = 0 if end else 1 + int(facing[2] > facing[1])
+    side = -1.0 if axis < 2 and panel.points[:, axis].mean() < 0 else 1.0
+    out = Vector([side if i == axis else 0 for i in range(3)])
+    shift = np.full(len(panel.points), np.nan)
+    depth = np.full(len(panel.points), np.nan)
+    for i, p in enumerate(panel.points):
+        start = Vector(p) + out * 0.3
+        old, new = (tree.ray_cast(start, -out, 0.7)[0] for tree in (before, after))
+        if old is not None and new is not None:
+            shift[i] = (new - old)[axis]
+            depth[i] = abs(p[axis] - old[axis])
+    if np.isnan(shift).all() or np.nanmedian(depth) > 0.05:
+        return  # not lying on the body
+    missed = np.isnan(shift)
+    if missed.any():  # past the silhouette: move with the nearest vertex that is not
+        gap = np.linalg.norm(panel.points[missed, None] - panel.points[None, ~missed], axis=2)
+        shift[missed] = shift[~missed][gap.argmin(1)]
+    # The extra few millimetres cover the difference between two coarse curves.
+    panel.points[:, axis] += np.clip(shift, -0.08, 0.08) + side * (0 if end else 0.005)
 
 
 # ── Wheels ───────────────────────────────────────────────────────────────────────────────
 
 
-def wheel(shape: Shape, spokes: int, fine: bool) -> list[Shape]:
-    info = shape.info
-    at = (info["top"] + info["bottom"]) / 2
-    r, half = info["radii"][0], abs(info["top"][1] - info["bottom"][1]) / 2
-    sides = [1, -1] if abs(at[1]) < 0.05 else [math.copysign(1, at[1])]
-    rim, heavy = 0.7 * r, r > 0.42
+#: Wheel meshes, shared by all vehicles and scaled to each tyre: radius, half width, spokes.
+WHEELS = {
+    "wheel-5": (0.34, 0.115, 5),
+    "wheel-7": (0.34, 0.115, 7),
+    "wheel-10": (0.34, 0.115, 10),
+    "wheel-12": (0.34, 0.115, 12),
+    "wheel-heavy": (0.48, 0.15, 0),
+    "wheel-scooter": (0.28, 0.055, 10),
+}
+
+
+def pick_wheel(model_id: str, radius: float, y: float) -> str:
+    if abs(y) < 0.05:
+        return "wheel-scooter"
+    if radius > 0.4:
+        return "wheel-heavy"
+    return list(WHEELS)[sum(map(ord, model_id)) % 4]
+
+
+def wheel(name: str, fine: bool) -> list[Shape]:
+    """A wheel round the origin, its face towards +y (the scooter's has two faces)."""
+    r, half, spokes = WHEELS[name]
+    at = np.zeros(3)
+    sides = [1, -1] if name == "wheel-scooter" else [1]
+    rim = 0.7 * r
     made = []
     if not fine:
         for side in sides:
             tyre = [(r * 0.94, -half), (r, -half * 0.6), (r, half * 0.7), (r * 0.94, half)]
+            if len(sides) == 2:
+                tyre = [(r, 0), *tyre[2:]]
             made.append(lathe("tyre", [*tyre, (rim, half)], at, "y", 14, side))
             made.append(lathe("chrome", [(rim, half), (0, half * 0.7)], at, "y", 14, side))
         return made
@@ -544,8 +588,11 @@ def wheel(shape: Shape, spokes: int, fine: bool) -> list[Shape]:
             (r * 0.945, half * 0.97), (r * 0.87, half * 1.03), (r * 0.78, half * 1.0),
             (rim, half * 0.9),
         ]
+        if len(sides) == 2:
+            # The two shoulders meet at the centre of the scooter tyre.
+            tread = [(r, 0), *tread[4:]]
         made.append(lathe("tyre", tread, at, "y", 36, side))
-        if heavy:
+        if name == "wheel-heavy":
             dish = [
                 (rim * 1.01, half * 0.92), (rim * 0.96, half * 0.95), (rim * 0.9, half * 0.6),
                 (rim * 0.62, half * 0.35), (rim * 0.5, half * 0.8), (rim * 0.42, half * 0.86),
@@ -555,23 +602,32 @@ def wheel(shape: Shape, spokes: int, fine: bool) -> list[Shape]:
             made.append(lathe("trim", hub, at, "y", 20, side))
             for k in range(10):
                 a = k / 10 * 2 * math.pi
-                bolt = at + np.array([math.sin(a) * rim * 0.52, side * half * 0.78, math.cos(a) * rim * 0.52])
+                bolt = (math.sin(a) * rim * 0.52, half * 0.78, math.cos(a) * rim * 0.52)
                 nut = [(0.018, 0), (0.014, 0.03), (0, 0.032)]
                 made.append(lathe("chrome", nut, bolt, "y", 6, side))
             continue
+        back = 0 if len(sides) == 2 else -half * 0.3
         barrel = [
             (rim * 1.01, half * 0.9), (rim * 0.985, half * 0.97), (rim * 0.94, half * 0.93),
-            (rim * 0.91, half * 0.5), (rim * 0.9, -half * 0.3),
+            (rim * 0.91, half * 0.5), (rim * 0.9, back),
         ]
         made.append(lathe("chrome", barrel, at, "y", 36, side))
-        well = [(rim * 0.9, -half * 0.3), (0, -half * 0.3)]
-        made.append(lathe("trim", well, at, "y", 24, side))
+        well = [(rim * 0.9, back), (0, back)]
+        if side > 0:
+            made.append(lathe("trim", well, at, "y", 24, side))
         disc = [(rim * 0.66, -half * 0.25), (rim * 0.66, -half * 0.08), (0, -half * 0.05)]
+        if len(sides) == 2:
+            disc = [(radius, -depth) for radius, depth in disc]
         made.append(lathe("grey", disc, at, "y", 28, side))
         hub = [(rim * 0.24, half * 0.3), (rim * 0.23, half * 0.72), (rim * 0.17, half * 0.8)]
         made.append(lathe("chrome", hub, at, "y", 20, side))
         cap = [(rim * 0.17, half * 0.78), (rim * 0.14, half * 0.86), (0, half * 0.88)]
         made.append(lathe("trim", cap, at, "y", 16, side))
+        if len(sides) == 1:
+            # Recessed lug nuts in the ring between the centre cap and spokes.
+            for a in np.arange(5) * (2 * math.pi / 5):
+                lug = (math.cos(a) * rim * 0.2, half * 0.74, math.sin(a) * rim * 0.2)
+                made.append(lathe("grey", [(0.009, 0), (0.008, 0.012), (0, 0.012)], lug, "y", 6))
         for k in range(spokes):
             made.append(spoke(at, k / spokes * 2 * math.pi, rim, half, side, spokes))
     return made
@@ -654,36 +710,50 @@ def limb(surface: str, joints: list[tuple], radii: list[float], n: int) -> Shape
 
 
 #: How far each foot is from under the hips, as in props/pedestrian.ts.
+BODY = "pedestrian-body"
 STRIDES = {"pedestrian-0": 0.02, "pedestrian-1": 0.27, "pedestrian-2": -0.27}
 
 
-def person(stride: float) -> list[Shape]:
-    """The pedestrian sculpt up close: same pose and size, with round limbs and clothes."""
-    made = []
+def person_body(fine: bool) -> list[Shape]:
+    """Coat, neck and head: the same in every pose."""
+    n = 20 if fine else 8
+    # Outlines of the coat (half depth, half width) at each height.
+    turn = np.arange(n) / n * 2 * math.pi
+    coat = [(0.02, 0.02, 0.8), (0.125, 0.175, 0.8), (0.13, 0.18, 0.86), (0.115, 0.165, 1.05),
+            (0.125, 0.185, 1.25), (0.115, 0.2, 1.36), (0.095, 0.17, 1.43), (0.065, 0.085, 1.48),
+            (0.06, 0.065, 1.51), (0.03, 0.03, 1.51)]  # fmt: skip
+    ring = [np.stack([a * np.cos(turn), b * np.sin(turn), np.full(n, z)], 1) for a, b, z in coat]
+    skin = np.concatenate(ring)[grid_faces(len(coat), n, True)][:, ::-1]
+    neck = [(0, 0, 1.45), (0.005, 0, 1.53), (0.01, 0, 1.58)]
+    body = [
+        Shape("paint", *weld(skin)),
+        limb("skin", neck, [0.055, 0.05, 0.05], 12 if fine else 5),
+        ball("skin", (0.015, 0, 1.665), 1, 12 if fine else 5, (0.095, 0.075, 0.12)),
+        ball("trim", (-0.012, 0, 1.69), 1, 12 if fine else 5, (0.098, 0.088, 0.12)),
+    ]
+    if fine:
+        for side in (-1, 1):
+            body.append(ball("skin", (0.03, side * 0.073, 1.66), 1, 4, (0.016, 0.012, 0.024)))
+        body.append(ball("skin", (0.104, 0, 1.66), 1, 4, (0.02, 0.015, 0.023)))
+    return body
+
+
+def person_limbs(stride: float, fine: bool) -> list[Shape]:
+    """Arms and legs in the pose of props/pedestrian.ts, but round."""
+    made, n = [], 14 if fine else 6
     for side in (-1, 1):
         foot, y = side * stride, side * 0.095
         lift = 0.05 if foot < -0.1 else 0
-        knee = (foot * 0.5 + 0.05, y, 0.49)
-        ankle = (foot, y, 0.1 + lift)
-        made.append(limb("trim", [(0, y, 0.9), (foot * 0.25 + 0.02, y, 0.7), knee,
-                                  (foot * 0.75 + 0.01, y, 0.28), ankle],
-                         [0.095, 0.085, 0.066, 0.06, 0.055], 14))
-        made.append(ball("tyre", (foot + 0.05, y, 0.045 + lift), 1, 8, (0.145, 0.052, 0.045)))
-        hand, w = -foot * 0.8, side * 0.23
-        made.append(limb("paint", [(0, side * 0.185, 1.4), (hand * 0.2, w, 1.27),
-                                   (hand * 0.45 - 0.03, side * 0.255, 1.1), (hand, w, 0.88)],
-                         [0.068, 0.062, 0.052, 0.044], 14))
-        made.append(ball("skin", (hand + 0.01, w, 0.82), 1, 7, (0.035, 0.025, 0.055)))
-    # Coat: outlines (half depth, half width) at each height, rounded like a body.
-    turn = np.arange(20) / 20 * 2 * math.pi
-    coat = [(0.02, 0.02, 0.8), (0.125, 0.175, 0.8), (0.13, 0.18, 0.86), (0.115, 0.165, 1.05),
-            (0.125, 0.185, 1.25), (0.12, 0.2, 1.37), (0.095, 0.16, 1.44), (0.065, 0.075, 1.48),
-            (0.06, 0.065, 1.51), (0.03, 0.03, 1.51)]
-    ring = [np.stack([a * np.cos(turn), b * np.sin(turn), np.full(20, z)], 1) for a, b, z in coat]
-    made.append(Shape("paint", *weld(np.concatenate(ring)[grid_faces(len(coat), 20, True)][:, ::-1])))
-    made.append(limb("skin", [(0, 0, 1.45), (0.005, 0, 1.53), (0.01, 0, 1.58)], [0.055, 0.05, 0.05], 12))
-    made.append(ball("skin", (0.015, 0, 1.665), 1, 12, (0.095, 0.075, 0.12)))
-    made.append(ball("trim", (-0.012, 0, 1.69), 1, 12, (0.098, 0.088, 0.12)))
+        leg = [(0, y, 0.9), (foot * 0.25 + 0.02, y, 0.7), (foot * 0.5 + 0.05, y, 0.49),
+               (foot * 0.75 + 0.01, y, 0.28), (foot, y, 0.1 + lift)]  # fmt: skip
+        made.append(limb("trim", leg, [0.095, 0.085, 0.066, 0.06, 0.055], n))
+        shoe = (foot + 0.05, y, 0.045 + lift)
+        made.append(ball("tyre", shoe, 1, n // 2, (0.145, 0.052, 0.045)))
+        hand, w = -foot * 0.8, side * 0.235
+        arm = [(0, side * 0.15, 1.41), (hand * 0.06, side * 0.2, 1.36), (hand * 0.2, w, 1.24),
+               (hand * 0.45 - 0.03, side * 0.25, 1.09), (hand, w, 0.88)]  # fmt: skip
+        made.append(limb("paint", arm, [0.05, 0.066, 0.06, 0.052, 0.042], n))
+        made.append(ball("skin", (hand + 0.01, w, 0.82), 1, n // 2, (0.035, 0.025, 0.055)))
     return made
 
 
@@ -727,11 +797,17 @@ def tree_of(shapes: list[Shape]) -> BVHTree:
     return BVHTree.FromPolygons(points.tolist(), faces.tolist())
 
 
-def build(model: dict, fine: bool) -> list[Shape]:
+def build(model: dict, fine: bool, coarse: float) -> tuple[list[Shape], list[list]]:
+    """The model's own shapes, and where shared meshes go on it: id, x, y, z, turn about z,
+    then the scale along x, y and z."""
     meta = model["meta"]
     vehicle, size = meta["folder"] == "vehicles", max(meta["size"])
-    if fine and meta["id"] in STRIDES:
-        return person(STRIDES[meta["id"]])
+    if meta["id"] in WHEELS:
+        return wheel(meta["id"], fine), []
+    if meta["id"] == BODY:
+        return person_body(fine), []
+    if meta["id"] in STRIDES:
+        return person_limbs(STRIDES[meta["id"]], fine), [[BODY, 0, 0, 0, 0, 1, 1, 1]]
     landmark = size > 30
     shapes = read_model(model)
     tyres = [
@@ -759,18 +835,25 @@ def build(model: dict, fine: bool) -> list[Shape]:
             for t in tyres
         )
 
-    spokes = (5, 10, 7, 12)[sum(map(ord, meta["id"])) % 4]
+    places = []
+    for tyre in tyres:
+        middle = (tyre.info["top"] + tyre.info["bottom"]) / 2
+        radius, half = tyre.info["radii"][0], abs(np.ptp([tyre.info["top"][1], tyre.info["bottom"][1]])) / 2
+        name = pick_wheel(meta["id"], radius, middle[1])
+        wide, deep = radius / WHEELS[name][0], half / WHEELS[name][1]
+        turn = math.pi if middle[1] < -0.05 else 0
+        spot = curve(middle[None])[0] if curve else middle
+        places.append([name, *(round(float(v), 4) for v in (*spot, turn, wide, deep, wide))])
+
     blobs = [s for s in shapes if s.kind == "sphere" and s.surface == "leaf"]
     made, panels, skins = crown(blobs, fine) if blobs else [], [], []
     for shape in shapes:
         if not fine and np.sort(np.ptp(shape.points, axis=0))[2] < size * 0.015:
             continue  # less than a pixel or two
-        if any(shape is t for t in tyres):
-            made += wheel(shape, spokes, fine)
-        elif on_wheel(shape) or any(shape is b for b in blobs):
+        if on_wheel(shape) or any(shape is s for s in (*tyres, *blobs)):
             continue
         elif shape.kind == "loft" and not landmark:
-            smooth = smooth_loft(shape, axles, fine, 0.12 if vehicle else 0.06)
+            smooth = smooth_loft(shape, axles, fine, 0.12 if vehicle else 0.06, coarse)
             made += smooth
             if vehicle:
                 skins.append((shape, smooth[0]))
@@ -782,7 +865,7 @@ def build(model: dict, fine: bool) -> list[Shape]:
                 bevel = 0.35 * across[0]  # mirror housings
             else:
                 bevel = 0.02 if vehicle else 0.012
-            steps = (0.6, 0.24, 9.0) if fine else (2.0, 0.6, 9.0)
+            steps = (0.6 * coarse, 0.24 * coarse, 9.0) if fine else (2.0, 0.6 * coarse, 9.0)
             made.append(smooth_box(shape, bevel, steps if curve else (99.0,) * 3))
         elif shape.kind == "cylinder" and not landmark:
             made.append(smooth_cylinder(shape, fine))
@@ -791,18 +874,54 @@ def build(model: dict, fine: bool) -> list[Shape]:
         elif shape.kind == "panel" and curve:
             # Bumpers curve tightly, flanks hardly.
             flank = curve.start[0] < shape.points[:, 0].mean() < curve.start[1]
-            panels.append(cut_panel(shape, (0.25 if flank else 0.09) if fine else 0.8))
+            step = (0.06 * size if flank else 0.09) if fine else 0.17 * size
+            panels.append((cut_panel(shape, step * coarse), not flank))
         else:
             made.append(shape)
     if panels and skins:
         before, after = tree_of([a for a, _ in skins]), tree_of([b for _, b in skins])
-        for panel in panels:
-            follow(panel, before, after)
-    made += panels
+        for panel, end in panels:
+            follow(panel, before, after, end)
+    made += [panel for panel, _ in panels]
     if curve:
         for shape in made:
             shape.points = curve(shape.points)
-    return made
+    return made, places
+
+
+#: Most triangles a model may have, near and far; vehicles count without their four wheels.
+BUDGETS = {
+    "vehicles": (14000, 1500), "props": (6000, 800), "landmarks": (2500, 2500),
+    "parts": (1700, 200),
+}  # fmt: skip
+
+
+def limit_triangles(meshes: dict[str, Mesh], budget: int, name: str) -> None:
+    ordered = sorted(meshes.values(), key=lambda m: len(m["index"]))
+    if sum(len(m["index"]) for m in ordered) <= budget * 3:
+        return
+    parts = [
+        {
+            "indices": m["index"].tolist(),
+            "positions": m["POSITION"].ravel().tolist(),
+            "attributes": np.column_stack((m["NORMAL"], m["COLOR_0"])).ravel().tolist(),
+        }
+        for m in ordered
+    ]
+    result = subprocess.check_output(
+        ["node", Path(__file__).with_name("simplify_models.mjs")],
+        input=json.dumps({"budget": budget, "parts": parts}).encode(),
+    )
+    for mesh, indices in zip(ordered, json.loads(result), strict=True):
+        if not indices:
+            raise ValueError(f"{name}: simplification removed an entire material")
+        used, back = np.unique(indices, return_inverse=True)
+        for key in ("POSITION", "NORMAL", "COLOR_0"):
+            mesh[key] = mesh[key][used]
+        mesh["index"] = back.astype(np.uint32)
+    count = sum(len(m["index"]) for m in ordered) // 3
+    if count > budget:
+        raise ValueError(f"{name}: {count} triangles, budget {budget}")
 
 
 # ── Shading ──────────────────────────────────────────────────────────────────────────────
@@ -816,8 +935,10 @@ RAYS = [
 ]
 
 
-def occlusion(tree: BVHTree, point: Vector, normal: Vector, reach: float) -> float:
-    """1 in the open, towards 0 in a crevice. The ground at z = 0 occludes too."""
+def occlusion(
+    tree: BVHTree, point: Vector, normal: Vector, reach: float, floor: float = 0.0
+) -> float:
+    """1 in the open, towards 0 in a crevice. The ground at z = `floor` occludes too."""
     turn = Vector((0, 0, 1)).rotation_difference(normal)
     start = point + normal * 0.004
     open_sky = 0.0
@@ -825,7 +946,7 @@ def occlusion(tree: BVHTree, point: Vector, normal: Vector, reach: float) -> flo
         direction = turn @ ray
         distance = tree.ray_cast(start, direction, reach)[3]
         if direction.z < -1e-3:
-            ground = max(start.z, 0) / -direction.z
+            ground = max(start.z - floor, 0) / -direction.z
             if ground < reach and (distance is None or ground < distance):
                 distance = ground
         open_sky += 1.0 if distance is None else distance / reach
@@ -867,12 +988,26 @@ def part_of(shape: Shape, meta: dict) -> str:
 Mesh = dict[str, np.ndarray]
 
 
-def finish(job: tuple[dict, bool]) -> tuple[str, dict[str, Mesh]]:
+def finish(job: tuple[dict, bool]) -> tuple[str, dict[str, Mesh], list[list]]:
     model, fine = job
     meta = model["meta"]
-    vehicle, size = meta["folder"] == "vehicles", max(meta["size"])
-    shapes = build(model, fine)
-    tree = tree_of([s for s in shapes if s.kind != "leaves"])
+    vehicle, size = meta["folder"] != "props", max(meta["size"])
+    shapes, places = build(model, fine, 1 if fine else 1.7)
+    blockers = [s for s in shapes if s.kind != "leaves"]
+    for name, x, y, z, turn, *scale in places:
+        if name in WHEELS:
+            for shape in wheel(name, False):
+                flip = np.array([math.cos(turn), math.cos(turn), 1])
+                blockers.append(Shape("tyre", shape.points * scale * flip + [x, y, z], shape.faces))
+    if meta["id"] in WHEELS:
+        # A wheel is shaded as if it stood in its arch, on the ground.
+        radius = WHEELS[meta["id"]][0]
+        roof = {"low": np.array([-2, -1, 1.15]) * radius, "high": np.array([2, 0.3, 1.6]) * radius}
+        blockers.append(smooth_box(Shape("trim", None, None, "box", roof), 0, (9.0,) * 3))
+        ground = -radius
+    else:
+        ground = 0.0
+    tree = tree_of(blockers)
     reach = 1.2 if vehicle else min(size / 4, 6)
 
     parts: dict[str, list[np.ndarray]] = defaultdict(list)
@@ -899,7 +1034,7 @@ def finish(job: tuple[dict, bool]) -> tuple[str, dict[str, Mesh]]:
         light = np.ones(len(first))
         if part not in ("tail", "head"):
             light = np.array([
-                occlusion(tree, Vector(corners[i]), Vector(normals[i]), reach) for i in first
+                occlusion(tree, Vector(corners[i]), Vector(normals[i]), reach, ground) for i in first
             ])
         if shape.tint is not None:
             light = light * shape.tint[shape.faces.ravel()[first]]
@@ -915,7 +1050,9 @@ def finish(job: tuple[dict, bool]) -> tuple[str, dict[str, Mesh]]:
             "POSITION": rows[:, :3], "NORMAL": rows[:, 3:6], "COLOR_0": rows[:, 6:],
             "index": index.reshape(-1).astype(np.uint32),
         }
-    return meta["id"] if fine else f"{meta['id']}.far", out
+    kind = "landmarks" if size > 30 else meta["folder"]
+    limit_triangles(out, BUDGETS[kind][0 if fine else 1], meta["id"])
+    return meta["id"] if fine else f"{meta['id']}.far", out, places
 
 
 # ── Buildings ────────────────────────────────────────────────────────────────────────────
@@ -1041,8 +1178,14 @@ def finish_city(snapshot: dict, landmarks: set[int]) -> dict[str, Mesh]:
 
 def export(path: Path, meshes: dict[str, Mesh]) -> None:
     """A plain GLB of named meshes, then the same file packed by gltfpack."""
-    blob, views, accessors, nodes = b"", [], [], []
-    for mesh in meshes.values():
+    blob, views, accessors, primitives, nodes = bytearray(), [], [], [], []
+    known: dict[bytes, int] = {}
+    for label, mesh in meshes.items():
+        # Identical meshes are stored once, and named by several nodes.
+        content = b"".join(data.tobytes() for data in mesh.values())
+        nodes.append({"name": label, "mesh": known.setdefault(content, len(primitives))})
+        if nodes[-1]["mesh"] < len(primitives):
+            continue
         slots = {}
         for name, data in mesh.items():
             is_index = name == "index"
@@ -1060,13 +1203,11 @@ def export(path: Path, meshes: dict[str, Mesh]) -> None:
             accessors.append(accessor)
             blob += data.tobytes()
         index = slots.pop("index")
-        nodes.append({"attributes": slots, "indices": index})
-    names = list(meshes)
+        primitives.append({"attributes": slots, "indices": index})
     document = json.dumps({
         "asset": {"version": "2.0"}, "scene": 0,
-        "scenes": [{"nodes": list(range(len(names)))}],
-        "nodes": [{"name": name, "mesh": i} for i, name in enumerate(names)],
-        "meshes": [{"name": n, "primitives": [p]} for n, p in zip(names, nodes, strict=True)],
+        "scenes": [{"nodes": list(range(len(nodes)))}],
+        "nodes": nodes, "meshes": [{"primitives": [p]} for p in primitives],
         "buffers": [{"byteLength": len(blob)}], "bufferViews": views, "accessors": accessors,
     }).encode()
     document += b" " * (-len(document) % 4)
@@ -1086,8 +1227,9 @@ def export(path: Path, meshes: dict[str, Mesh]) -> None:
         check=True, stdout=subprocess.DEVNULL,
     )  # fmt: skip
     raw.unlink()
-    count = sum(len(m["index"]) for m in meshes.values()) // 3
-    print(f"{path.name}: {count} triangles, {path.stat().st_size // 1024} KB")
+    count = sum(accessors[p["indices"]]["count"] for p in primitives) // 3
+    size = path.stat().st_size // 1024
+    print(f"{path.name}: {len(primitives)} meshes, {count} triangles, {size} KB")
 
 
 def main() -> None:
@@ -1095,13 +1237,18 @@ def main() -> None:
     models = json.loads(source.read_text())
     if wanted:
         models = [m for m in models if m["meta"]["id"] in wanted]
+    shared = [(name, [2 * r, 2 * half, 2 * r]) for name, (r, half, _) in WHEELS.items()]
+    shared.append((BODY, [0.26, 0.4, 1.81]))
+    models += [{"meta": {"id": n, "folder": "parts", "size": size}} for n, size in shared]
     out = source.parent if wanted else OUT
     out.mkdir(parents=True, exist_ok=True)
 
     meshes: dict[str, Mesh] = {}
-    with get_context("fork").Pool(4) as pool:
+    with get_context("fork").Pool(8) as pool:
         jobs = [(model, fine) for model in models for fine in (True, False)]
-        for name, parts in pool.imap(finish, jobs):
+        for (model, _), (name, parts, places) in zip(jobs, pool.imap(finish, jobs), strict=True):
+            if places:
+                model["meta"]["parts"] = places
             count = sum(len(p["index"]) for p in parts.values()) // 3
             print(f"{name}: {count}", flush=True)
             meshes |= {f"{name}.{part}": mesh for part, mesh in parts.items()}
@@ -1116,7 +1263,7 @@ def main() -> None:
         if not snapshot["buildings"]:
             continue
         landmarks = {i for mark in snapshot["landmarks"] for i in mark["buildings"]}
-        export(OUT / f"{snapshot['id']}.glb", finish_city(snapshot, landmarks))
+        export(OUT / f"{snapshot['id']}-city.glb", finish_city(snapshot, landmarks))
 
 
 if __name__ == "__main__":

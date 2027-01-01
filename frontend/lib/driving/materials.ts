@@ -32,6 +32,42 @@ export interface SceneMaterials {
   dispose(): void;
 }
 
+const cityClip = {
+  center: { value: new THREE.Vector2() },
+  radius: { value: 350 },
+};
+
+/** Keep the city GLB as shared meshes, but discard pixels outside the active drive window. */
+function clipCity(material: THREE.MeshStandardMaterial): void {
+  const previous = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    previous(shader, renderer);
+    shader.uniforms.uCityCenter = cityClip.center;
+    shader.uniforms.uCityRadius = cityClip.radius;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vCityPosition;")
+      .replace(
+        "#include <project_vertex>",
+        "#include <project_vertex>\nvCityPosition = (modelMatrix * vec4(transformed, 1.0)).xy;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec2 vCityPosition;\nuniform vec2 uCityCenter;\nuniform float uCityRadius;",
+      )
+      .replace(
+        "#include <color_fragment>",
+        "if (distance(vCityPosition, uCityCenter) > uCityRadius) discard;\n#include <color_fragment>",
+      );
+  };
+  material.customProgramCacheKey = () => `city-clip-${material.uuid}`;
+}
+
+export function setCityClip(x: number, y: number, radius = 350): void {
+  cityClip.center.value.set(x, y);
+  cityClip.radius.value = radius;
+}
+
 const HASH = /* glsl */ `
 float hash12(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -202,6 +238,7 @@ export async function loadMaterials(renderer: THREE.WebGLRenderer): Promise<Scen
   pmrem.dispose();
 
   const materials = { road, pavement, ground, concrete, tower, office, shop, roof };
+  for (const material of [tower, office, shop, roof]) clipCity(material);
   const setNight = (on: boolean) => {
     tower.emissiveIntensity = office.emissiveIntensity = on ? 1.1 : 0;
     shop.emissiveIntensity = on ? 1.3 : 0;

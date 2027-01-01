@@ -212,6 +212,7 @@ function Pedal({ input, label, hold }: { input: "go" | "brake"; label: string; h
 /** The wheel. In a replay it asks "what if"; after taking over it drives the car. */
 export function Steering() {
   const manual = useDrivingStore((s) => s.control === "manual");
+  const contact = useDrivingStore((s) => s.contact);
   const { hold, drag } = useSteering();
 
   const switchControl = () =>
@@ -232,6 +233,7 @@ export function Steering() {
       )}
       <div className="hud absolute right-0 bottom-0 grid w-40 justify-items-center gap-2 rounded-tl-xl p-3 max-sm:w-36 max-sm:p-2">
         <Wheel drag={drag} />
+        {manual && contact && <strong role="status" className="text-danger">Collision</strong>}
         <Button className="w-full" variant={manual ? "secondary" : "primary"} onClick={switchControl}>
           {manual ? "Back to replay" : "Take over"}
         </Button>

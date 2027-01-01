@@ -1,9 +1,7 @@
 /**
  * Road surfaces, kerbs, paint and what stands beside them, from the mapped road lines.
  *
- * Bus stops, subway entrances, crossings and signals are at their mapped positions. Lamps,
- * trees, fences and enforcement cameras are not in OpenStreetMap; they are set out at the
- * spacing Korean arterials use.
+ * Furniture uses mapped positions. Signal heads are offset from inferred stop lines.
  */
 import * as THREE from "three";
 import { Track, type Drive, type Point, type Pose, type Road } from "./world.ts";
@@ -77,6 +75,17 @@ export class RoadIndex {
 
 /** Triangles in one buffer, with map metres as texture coordinates. */
 class Surface {
+  polygon({ring, holes}: {ring: Point[]; holes: Point[][]}, z: number) {
+    const vectors = (points: Point[]) => points.map(([x,y]) => new THREE.Vector2(x,y));
+    const points = [...ring, ...holes.flat()];
+    for (const face of THREE.ShapeUtils.triangulateShape(vectors(ring), holes.map(vectors))) {
+      for (const i of face) {
+        this.position.push(...points[i], z);
+        this.normal.push(0,0,1);
+        this.uv.push(...points[i]);
+      }
+    }
+  }
   private readonly position: number[] = [];
   private readonly normal: number[] = [];
   private readonly uv: number[] = [];
@@ -138,6 +147,24 @@ export function buildRoads(
   const kerb = new Surface();
   const paint = new Surface();
   const centre = new Surface();
+  const survey = drive.survey;
+  const lanes = (survey?.lines ?? []).map(line => ({ ...line, track: new Track(line.points) }));
+  for (const {track, code, kind} of lanes) {
+    const target = code?.startsWith("1") ? centre : paint;
+    const dash = code?.endsWith("2") ? 3 : track.length;
+    const width = kind === "530" ? .25 : .075;
+    for (let s=0; s<track.length; s+=dash+5)
+      target.strip(track,-width,width,s,Math.min(track.length,s+dash),PAINT_Z,.6);
+  }
+  for (const walk of survey?.walks ?? []) pavement.polygon(walk,KERB+.005);
+  const covered = new Set<string>();
+  const cell = (x:number,y:number) => Math.floor(x/10)+","+Math.floor(y/10);
+  for (const {track} of lanes) {
+    for (let s=0;s<track.length;s+=3) {
+      const p=track.at(s);
+      for (const dx of [-10,0,10]) for (const dy of [-10,0,10]) covered.add(cell(p.x+dx,p.y+dy));
+    }
+  }
 
   for (const line of lines) {
     const { track, half } = line;
@@ -150,7 +177,7 @@ export function buildRoads(
       for (let s = 0; s < track.length; s += dash + space) {
         const to = Math.min(s + dash, track.length);
         const middle = track.at((s + to) / 2);
-        if (nearJunction(drive.junctions, middle.x, middle.y)) continue;
+        if (covered.has(cell(middle.x,middle.y)) || nearJunction(drive.junctions, middle.x, middle.y)) continue;
         into.strip(track, offset - width / 2, offset + width / 2, s, to, PAINT_Z);
       }
     };
@@ -177,6 +204,8 @@ export function buildRoads(
   const left = -(drive.lane_index + 0.5) * drive.lane_width;
   const right = (drive.lanes - drive.lane_index - 0.5) * drive.lane_width;
   for (const signal of drive.route_signals) {
+    const pos = ego.at(signal.s);
+    if (covered.has(cell(pos.x,pos.y))) continue;
     paint.strip(ego, left, right, signal.s - 0.2, signal.s + 0.2, PAINT_Z);
   }
 
@@ -224,9 +253,8 @@ export interface Placement extends Pose {
 }
 
 const PROP_REACH = 170;
-const SPACING = 8;
 
-export function streetscape(drive: Drive, lines: readonly RoadLine[], index: RoadIndex): Placement[] {
+export function streetscape(drive: Drive, index: RoadIndex): Placement[] {
   const placed: Placement[] = [];
   const path = new Track(drive.path);
   const near: Point[] = [];
@@ -238,29 +266,29 @@ export function streetscape(drive: Drive, lines: readonly RoadLine[], index: Roa
   const put = (model: string, pose: Pose, z = KERB) => placed.push({ model, z, ...pose });
 
   /** A pose beside the nearest road, facing along its nearside traffic. */
-  const roadside = ([x, y]: Point, beyond: number): Pose | null => {
+  const roadside = ([x, y]: Point): Pose => {
     const found = index.nearest(x, y);
-    if (!found || found.beyond > 25) return null;
-    const { pose, line, s } = found;
+    if (!found) return { x, y, heading: 0 };
+    const { pose } = found;
     const right = Math.sin(pose.heading) * (x - pose.x) - Math.cos(pose.heading) * (y - pose.y) > 0;
-    const spot = line.track.at(s, (right ? 1 : -1) * (line.half + beyond));
-    return { ...spot, heading: spot.heading + (right ? 0 : Math.PI) };
+    return { x, y, heading: pose.heading + (right ? 0 : Math.PI) };
   };
 
   // Signals first: everything decorative keeps clear of them.
   const kerbside = (drive.lanes - drive.lane_index - 0.5) * drive.lane_width + 1.2;
-  drive.route_signals.forEach((signal, i) => {
+  for (const point of drive.survey?.lights ?? []) put("traffic-signal", roadside(point));
+  drive.route_signals.forEach((signal) => {
+    const pos = path.at(signal.s);
+    if (drive.survey?.lights.some(([x,y]) => Math.hypot(x-pos.x,y-pos.y)<50)) return;
     put("traffic-signal", path.at(signal.s + 0.8, kerbside));
     put("traffic-signal", path.at(signal.s + 30, kerbside));
-    if (!drive.footage) put("direction-sign", path.at(signal.s - 60, kerbside));
-    if (i % 2 === 0) put("traffic-camera", path.at(signal.s + 14, kerbside));
   });
   for (const stop of drive.bus_stops) {
-    const pose = roadside(stop, 2);
+    const pose = roadside(stop);
     if (pose && inReach(pose.x, pose.y) && !crowded(pose.x, pose.y, 8)) put("bus-shelter", pose);
   }
   for (const entrance of drive.subway) {
-    const pose = roadside(entrance, 3.4);
+    const pose = roadside(entrance);
     if (pose && inReach(pose.x, pose.y) && !crowded(pose.x, pose.y, 8)) {
       put("subway-entrance", pose);
     }
@@ -275,38 +303,15 @@ export function streetscape(drive: Drive, lines: readonly RoadLine[], index: Roa
     }
   }
   for (const mark of drive.landmarks) put(mark.model, mark, 0);
+  for (const [x, y] of drive.trees ?? []) {
+    const edge = index.nearest(x, y)?.beyond ?? Infinity;
+    const z = edge >= 0 && edge <= 4 ? KERB : 0;
+    put("street-tree", { x, y, heading: (x * 7 + y * 13) % (2 * Math.PI) }, z);
+  }
   for (const [x, y] of drive.footage?.posts ?? []) put("traffic-cone", { x, y, heading: 0 }, 0);
 
-  for (const line of lines) {
-    const arterial = line.road.lanes >= 3;
-    for (const side of [-1, 1]) {
-      const beside = (s: number, beyond: number): Pose => {
-        const spot = line.track.at(s, side * (line.half + beyond));
-        return { ...spot, heading: spot.heading + (side > 0 ? 0 : Math.PI) };
-      };
-      const free = (pose: Pose, gap: number) =>
-        inReach(pose.x, pose.y) &&
-        !nearJunction(drive.junctions, pose.x, pose.y) &&
-        !index.covers(pose.x, pose.y, 0.6, line) &&
-        !crowded(pose.x, pose.y, gap);
-      for (let i = 0, s = 5; s < line.track.length; i++, s += SPACING) {
-        const lamp = i % 4 === 0;
-        if (!lamp && !arterial) continue;
-        const pose = beside(s, 0.9);
-        if (free(pose, 3.5)) put(lamp ? "street-lamp" : "street-tree", pose);
-      }
-      if (line.road.name !== drive.road) continue;
-      for (let s = 3; s < line.track.length; s += 4) {
-        const pose = beside(s, 0.4);
-        if (free(pose, 0.7) && !crowdedBy(placed, pose, "bus-shelter", 14)) {
-          put("pedestrian-fence", pose);
-        }
-      }
-    }
+  for (const [model, x, y] of drive.furniture ?? []) {
+    put(model, roadside([x, y]));
   }
   return placed;
-}
-
-function crowdedBy(placed: readonly Placement[], { x, y }: Pose, model: string, gap: number) {
-  return placed.some((p) => p.model === model && Math.hypot(p.x - x, p.y - y) < gap);
 }

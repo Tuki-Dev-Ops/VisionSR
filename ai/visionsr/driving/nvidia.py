@@ -150,6 +150,7 @@ def _assessment(reply: Any) -> Assessment:
 
 class NvidiaClient:
     def __init__(self, api_key: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        api_key = api_key.strip()
         if not api_key:
             raise NvidiaKeyMissingError
         self._headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}

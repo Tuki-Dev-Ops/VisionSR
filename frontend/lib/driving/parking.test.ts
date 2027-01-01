@@ -87,7 +87,7 @@ test("no car parks", () => {
 
 test("free bays are the ones without a box", () => {
   const cars = parkedCars(base);
-  const ego = { x: 25, y: 36, heading: 0 };
+  const ego = { x: 25, y: 15, heading: 0 };
   const truth = parkingBays(base)
     .filter(({ center: [x, y] }) => Math.hypot(x - ego.x, y - ego.y) <= 40)
     .filter(({ center: [x, y] }) => !cars.some((c) => Math.hypot(c.pose.x - x, c.pose.y - y) < 1));
@@ -151,4 +151,10 @@ test("simple and impossible manoeuvres", () => {
   assert.equal(straight.length, 21);
   assert.ok(parkingPath(ego, space({ x: -5, y: 0, heading: 0 })).every((p) => p.x <= 1e-9));
   assert.deepEqual(parkingPath(ego, space({ x: 80, y: 0, heading: 0 })), []);
+});
+
+test("the occupied ego bay is excluded from free spaces", () => {
+  const spot = findSpaces({ x: 25, y: 15, heading: 0 }, [], base)[0];
+  assert.ok(spot);
+  assert.ok(!findSpaces(spot.pose, [], base).some(s => s.id === spot.id));
 });

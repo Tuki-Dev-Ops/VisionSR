@@ -1,16 +1,18 @@
+import type { Section } from "@/lib/driving/replay";
 import { create } from "zustand";
 import type { TrackedObject } from "@/lib/driving/perception";
 import type { Impact, LaneChange } from "@/lib/driving/planner";
 import type { ParkingSpace } from "@/lib/driving/parking";
 import type { Frame } from "@/lib/driving/world";
 
-export type ViewMode = "chase" | "top" | "slam" | "map";
+export type ViewMode = "chase" | "dash" | "top" | "slam" | "map";
 
 /** Everything the console can switch. Each one changes what is drawn or computed. */
 export const FEATURES = [
   "lidar",
   "radar",
   "cameras",
+  "frontVision",
   "ultrasonic",
   "path",
   "steering",
@@ -39,6 +41,7 @@ export type WeatherMode = (typeof WEATHER_MODES)[number];
 
 interface DrivingState {
   driveId: string;
+  section: Section;
   mode: ViewMode;
   playing: boolean;
   /** Camera locked to the car. Dragging the view releases it. */
@@ -61,6 +64,7 @@ interface DrivingState {
   objects: TrackedObject[];
   /** First thing the current steering would hit. */
   impact: Impact | null;
+  contact: boolean;
   laneChange: { left: LaneChange; right: LaneChange } | null;
   spaces: ParkingSpace[];
   /** Position error of the SLAM estimate at the current keyframe. */
@@ -71,7 +75,8 @@ interface DrivingState {
 const OFF_AT_START: readonly Feature[] = ["radar", "ultrasonic", "boxes"];
 
 export const useDrivingStore = create<DrivingState>(() => ({
-  driveId: "teheran-ro",
+  driveId: "wonju-bugwon-ro",
+  section: "full",
   mode: "chase",
   playing: true,
   following: true,
@@ -86,18 +91,22 @@ export const useDrivingStore = create<DrivingState>(() => ({
   frame: null,
   objects: [],
   impact: null,
+  contact: false,
   laneChange: null,
   spaces: [],
   slamError: null,
   fps: 0,
 }));
 
-export function selectDrive(driveId: string): void {
+export function selectDrive(driveId: string, section: Section = "full"): void {
   useDrivingStore.setState({
     driveId,
+    section,
+    seek: null,
     frame: null,
     objects: [],
     impact: null,
+    contact: false,
     laneChange: null,
     spaces: [],
     slamError: null,

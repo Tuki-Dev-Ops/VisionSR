@@ -10,6 +10,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Slider } from "@/components/ui/slider";
 import { useDrive, useDrives, useSlam } from "@/hooks/useDriving";
 import type { Theme } from "@/hooks/useTheme";
+import { replayRange, sections, type Section } from "@/lib/driving/replay";
 import { duration, type Drive, type SignalState } from "@/lib/driving/world";
 import { cn } from "@/lib/utils";
 import { selectDrive, selectMode, useDrivingStore, type ViewMode } from "@/store/drivingStore";
@@ -19,6 +20,7 @@ const DrivingStage = dynamic(() => import("@/components/driving/DrivingStage"), 
 
 const MODES: { value: ViewMode; label: string; title: string }[] = [
   { value: "chase", label: "Chase", title: "Behind the car" },
+  { value: "dash", label: "Dash", title: "3D view from the front camera" },
   { value: "top", label: "Top", title: "Straight down" },
   { value: "slam", label: "SLAM", title: "The 3D map the car builds as it goes" },
   { value: "map", label: "Map", title: "The whole route" },
@@ -92,7 +94,7 @@ function ViewPicker() {
         value={mode}
         options={MODES}
         onChange={selectMode}
-        className="w-60 max-sm:w-56"
+        className="w-72 max-sm:w-64"
       />
       {mode === "slam" && (
         <p className="tabular px-1 text-[11px] text-fg-muted">
@@ -136,8 +138,11 @@ function ImpactWarning() {
 
 function Playback({ drive }: { drive: Drive }) {
   const playing = useDrivingStore((s) => s.playing);
-  const time = useDrivingStore((s) => s.frame?.time ?? 0);
-  const length = duration(drive);
+  const section = useDrivingStore((s) => s.section);
+  const { start, end } = replayRange(duration(drive), section, !!drive.footage);
+  const position = useDrivingStore((s) => s.seek ?? s.frame?.time ?? start);
+  const time = position - start;
+  const length = end - start;
   return (
     <div className="flex min-w-0 flex-1 basis-64 items-center gap-3">
       <Button
@@ -148,14 +153,13 @@ function Playback({ drive }: { drive: Drive }) {
       >
         {playing ? <Pause /> : <Play />}
       </Button>
-      {/* The render loop keeps five seconds clear at both ends. */}
       <Slider
         aria-label="Position in the drive"
-        min={5}
-        max={length - 5}
+        min={0}
+        max={length}
         step={0.1}
         value={[time]}
-        onValueChange={([seek]) => useDrivingStore.setState({ seek })}
+        onValueChange={([seek]) => useDrivingStore.setState({ seek: start + seek })}
       />
       <span className="tabular shrink-0 text-xs text-fg-muted">
         {clock(time)} / {clock(length)}
@@ -164,18 +168,45 @@ function Playback({ drive }: { drive: Drive }) {
   );
 }
 
+const routeNames: Record<string, string> = {
+  busan: "부산 중앙대로 · 모의",
+  daegu: "대구 달구벌대로 · 모의",
+  "teheran-ro": "서울 테헤란로",
+  "sapyeong-daero": "서울 사평대로",
+  "wonju-bugwon-ro": "원주 북원로 · 영상",
+};
+
 function DrivePicker() {
   const driveId = useDrivingStore((s) => s.driveId);
+  const section = useDrivingStore((s) => s.section);
   const { data: drives } = useDrives();
   if (!drives) return null;
+  const choices = drives.flatMap(({ id, title }) =>
+    (Object.keys(sections) as Section[]).map((part) => ({
+      id,
+      part,
+      value: `${id}:${part}`,
+      label: `${routeNames[id] ?? title} · ${sections[part]}`,
+    })),
+  );
   return (
-    <Segmented
-      ariaLabel="Drive"
-      value={driveId}
-      options={drives.map(({ id, title }) => ({ value: id, label: title.split(",")[0], title }))}
-      onChange={selectDrive}
-      className="w-[25rem] max-sm:w-full"
-    />
+    <select
+      aria-label="Drive"
+      value={`${driveId}:${section}`}
+      onChange={(event) => {
+        const choice = choices.find(({ value }) => value === event.target.value);
+        if (choice) selectDrive(choice.id, choice.part);
+      }}
+      className="h-9 w-72 max-w-full rounded-md border border-border bg-panel-raised px-2 text-sm text-fg max-sm:w-full"
+    >
+      {drives.map(({ id, title }) => (
+        <optgroup key={id} label={title}>
+          {choices.filter(choice => choice.id === id).map(({ value, label }) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
   );
 }
 

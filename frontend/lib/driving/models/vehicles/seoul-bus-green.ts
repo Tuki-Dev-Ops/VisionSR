@@ -40,16 +40,16 @@ export const seoulBusGreen: Vehicle = {
   size: [8.9, 2.29, 3.1],
   paints: [0x3a9b46],
   build(kit) {
-    // Shorter, high-floor body with a flat, older front and square-ish roof corners.
+    // Shorter, higher-floor body with a flat, older front and square-ish roof corners.
     kit.loft("paint", [
-      slice(-4.45, 0.92, 0.7, 2.7),
-      slice(-4.38, 1.08, 0.62, 2.88),
-      slice(-3.9, 1.145, 0.62, 2.95),
-      slice(0.0, 1.145, 0.62, 2.95),
-      slice(2.0, 1.145, 0.62, 2.95),
-      slice(3.9, 1.14, 0.62, 2.95),
-      slice(4.36, 1.12, 0.64, 2.92),
-      slice(4.45, 1.04, 0.7, 2.72),
+      slice(-4.45, 0.92, 0.48, 2.7),
+      slice(-4.38, 1.08, 0.38, 2.88),
+      slice(-3.9, 1.145, 0.38, 2.95),
+      slice(0.0, 1.145, 0.38, 2.95),
+      slice(2.0, 1.145, 0.38, 2.95),
+      slice(3.9, 1.14, 0.38, 2.95),
+      slice(4.36, 1.12, 0.42, 2.92),
+      slice(4.45, 1.04, 0.48, 2.72),
     ]);
 
     // Side windows on both sides, separate panes split by pillars.
@@ -80,11 +80,11 @@ export const seoulBusGreen: Vehicle = {
     );
     kit.boxes("head", [0.04, 0.34, 0.14], [4.46, 0.78, 1.55]);
     kit.box("trim", [0.05, 1.4, 0.26], [4.46, 0, 1.0]);
-    kit.box("trim", [0.08, 2.1, 0.2], [4.43, 0, 0.62]);
+    kit.box("trim", [0.08, 2.1, 0.26], [4.43, 0, 0.56]);
 
     // Rear: tail lamps and bumper.
     kit.boxes("tail", [0.04, 0.2, 0.3], [-4.46, 0.82, 1.75]);
-    kit.box("trim", [0.08, 2.1, 0.2], [-4.43, 0, 0.62]);
+    kit.box("trim", [0.08, 2.1, 0.26], [-4.43, 0, 0.56]);
 
     // Mirror arms and heads, on the front corners.
     kit.boxes("trim", [0.06, 0.06, 0.4], [4.0, 1.2, 2.3]);

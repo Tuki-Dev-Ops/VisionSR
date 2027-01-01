@@ -66,10 +66,17 @@ def load_replay(drive_id: str) -> dict[str, Any]:
     route_length = arc_length(np.array(snapshot["route"]))[-1]
     progress = np.array(snapshot["progress"]) * (arc_length(path)[-1] / route_length)
     speed = np.gradient(progress) * HZ
+    tree_file = _directory() / "trees" / f"{drive_id}.json"
+    trees = json.loads(tree_file.read_text()) if tree_file.exists() else []
+    barrier_file = _directory() / "barriers" / f"{drive_id}.json"
+    furniture_file = _directory() / "furniture" / f"{drive_id}.json"
 
     return {
         **{k: v for k, v in snapshot.items() if k not in ("route", "links", "footage")},
         "hz": HZ,
+        "trees": trees,
+        "furniture": json.loads(furniture_file.read_text()) if furniture_file.exists() else [],
+        "barriers": json.loads(barrier_file.read_text()) if barrier_file.exists() else [],
         "path": np.round(path, 2).tolist(),
         "progress": np.round(progress, 2).tolist(),
         "speed": np.round(np.maximum(speed, 0), 2).tolist(),

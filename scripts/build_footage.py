@@ -49,6 +49,8 @@ HZ = 24 / 5  # frames per real second
 VX, VY, FX, DROP = 966, 642, 690, 700
 CAMERA_AHEAD_M = 0.6  # of the car's centre
 
+MIDDLE = (480, 420, 1440, 900)  # the part of the picture searched twice, at full resolution
+
 CLASSES = {0: "person", 1: "bicycle", 2: "car", 3: "scooter", 5: "bus", 7: "truck"}
 WIDTH = {"car": 1.85, "truck": 2.0, "bus": 2.5}
 LENGTH = {"car": 4.7, "truck": 5.4, "bus": 11.0, "person": 0.5, "bicycle": 1.8, "scooter": 1.9}
@@ -71,7 +73,7 @@ class Detector:
 
     def __call__(self, frame: np.ndarray) -> list[Box]:
         # The whole road, then the middle again at full resolution for distant cars.
-        found = self._crop(frame, 0, 60, 1920, 960) + self._crop(frame, 480, 420, 1440, 900)
+        found = self._crop(frame, 0, 60, 1920, 960) + self._crop(frame, *MIDDLE)
         kept: list[Box] = []
         for box in sorted(found, key=lambda b: -b[4]):
             if all(overlap(box, other) < 0.5 for other in kept):
@@ -237,21 +239,35 @@ def posts(frame: np.ndarray, boxes: list[Box]) -> list[tuple[float, float]]:
 
 
 def redact(frame: np.ndarray, boxes: list[Box]) -> np.ndarray:
-    """Blur what could identify someone: plates, faces and the sticker on the windscreen."""
+    """Blur what could identify someone: plates, faces and the sticker on the windscreen.
+
+    A plate can sit anywhere across the lower part of a vehicle seen at an angle, so all of
+    that part goes. `boxes` should include the neighbouring frames, for when one is missed.
+    """
     frame = frame.copy()
     regions: list[tuple[float, float, float, float]] = [(1690, 820, 1860, 1000)]
     for x0, y0, x1, y1, _, kind in boxes:
         w, h = x1 - x0, y1 - y0
+        # Cut off by the edge of the second search: the vehicle goes on, by an unknown amount.
+        if abs(x0 - MIDDLE[0]) < 6:
+            x0 -= max(w, h * 1.5)
+        if abs(x1 - MIDDLE[2]) < 6:
+            x1 += max(w, h * 1.5)
+        if abs(y1 - MIDDLE[3]) < 6:
+            y1 += h * 0.5
         if kind == 0:
-            regions.append((x0, y0, x1, y0 + h * 0.3))
-        elif w > 45:
-            regions.append((x0 + w * 0.12, y0 + h * 0.42, x1 - w * 0.12, y0 + h * 0.92))
+            regions.append((x0 - w * 0.1, y0 - h * 0.05, x1 + w * 0.1, y0 + h * 0.35))
+        elif w > 25:
+            regions.append((x0 - w * 0.08, y0 + h * 0.38, x1 + w * 0.08, y1 + h * 0.03))
     for region in regions:
         x0, y0, x1, y1 = (int(max(v, 0)) for v in region)
         patch = frame[y0:y1, x0:x1]
         if min(patch.shape[:2]) > 2:
-            small = cv2.resize(patch, (max((x1 - x0) // 22, 1), max((y1 - y0) // 22, 1)))
-            frame[y0:y1, x0:x1] = cv2.resize(small, (patch.shape[1], patch.shape[0]))
+            across, down = patch.shape[1], patch.shape[0]
+            small = cv2.resize(
+                patch, (max(across // 22, 1), max(down // 22, 1)), interpolation=cv2.INTER_AREA
+            )
+            frame[y0:y1, x0:x1] = cv2.resize(small, (across, down))
     return frame
 
 
@@ -312,7 +328,8 @@ def main() -> None:
             {"t": round((index - FIRST) / HZ, 2), "ahead": round(z, 1), "right": round(x, 1)}
             for z, x in posts(frame, boxes[index])
         ]
-        small = cv2.resize(redact(frame, boxes[index]), (854, 480), interpolation=cv2.INTER_AREA)
+        near = [box for i in range(index - 2, index + 3) for box in boxes.get(i, [])]
+        small = cv2.resize(redact(frame, near), (854, 480), interpolation=cv2.INTER_AREA)
         encoder.stdin.write(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 92])[1])
     encoder.stdin.close()
     if encoder.wait():

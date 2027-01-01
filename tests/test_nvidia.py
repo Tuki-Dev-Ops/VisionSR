@@ -164,6 +164,7 @@ def test_route_reads_the_frame_and_caches(api: TestClient, monkeypatch: pytest.M
     assert first.json() == second.json() and len(calls) == 1
     assert first.json()["objects"][0]["label"] == "traffic cone"
     assert KEY not in first.text
+    assert ask(api, "detect", time=2.99).json()["time"] == 2.8
     assert ask(api, "detect", time=80_000).status_code == 404
 
 
